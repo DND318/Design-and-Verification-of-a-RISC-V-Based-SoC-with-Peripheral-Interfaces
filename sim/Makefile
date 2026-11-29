@@ -134,16 +134,25 @@ tests: build
 # Verilator: separate build (work/verilator/<TOP>_wave) with --trace-fst and tb/common/wave_dump.sv
 #   bound into the testbench top, so the normal build used by "make tests" / "make vplan" stays fast.
 #   --no-trace-params: Verilator 5.020 crashes when it dumps parameters of the class testbenches.
+#   Verilator 5.020 also leaves out of the waveform what a class writes through a virtual interface
+#   (psel, paddr, rx, miso, gpio_i ... stay flat), so scripts/gen_wave_mirror.py adds copies of all
+#   interface signals of a class testbench under TOP.<tb>.u_wave_mirror.<interface>.<signal>
+#   (sampled every 0.5 ns). sim/wave_cfg/<TOP>.gtkw shows those copies.
 # XSim: the normal snapshot (xelab -debug typical) logs every signal into a .wdb.
 wave:
 	@mkdir -p $(REPORT) $(WAVE_DIR)
 ifeq ($(SIM),verilator)
 	@$(call absf,tb_$(TOP).f)
 	@echo "bind $(TB_TOP) wave_dump u_wave_dump();" > $(WORK)/wave_bind_$(TOP).sv
+	@if [ -f $(PROJ_ROOT)/tb/class_tb/$(TOP)/testbench.sv ]; then \
+	  python3 $(PROJ_ROOT)/scripts/gen_wave_mirror.py $(PROJ_ROOT)/tb/class_tb/$(TOP)/testbench.sv $(TB_TOP) \
+	    $(wildcard $(PROJ_ROOT)/tb/class_tb/$(TOP)/*_if.sv) $(PROJ_ROOT)/vip/apb_vip/apb_if.sv > $(WORK)/wave_mirror_$(TOP).sv; \
+	  echo "bind $(TB_TOP) wave_mirror u_wave_mirror();" >> $(WORK)/wave_bind_$(TOP).sv; \
+	else echo "module wave_mirror; endmodule" > $(WORK)/wave_mirror_$(TOP).sv; fi
 	mkdir -p $(WORK)/verilator/$(TOP)_wave
 	sed -E 's#^-i[[:space:]]+(.*)#+incdir+\1#' $(WORK)/tb_$(TOP).abs.f > $(WORK)/tb_$(TOP).vl.f
 	verilator --binary $(VERILATOR_FLAGS) $(VERILATOR_TB) --trace-fst --no-trace-params -f $(WORK)/tb_$(TOP).vl.f \
-	  $(PROJ_ROOT)/tb/common/wave_dump.sv $(WORK)/wave_bind_$(TOP).sv \
+	  $(PROJ_ROOT)/tb/common/wave_dump.sv $(WORK)/wave_mirror_$(TOP).sv $(WORK)/wave_bind_$(TOP).sv \
 	  --top-module $(TB_TOP) -Mdir $(WORK)/verilator/$(TOP)_wave -o sim_$(TOP)_wave
 	$(WORK)/verilator/$(TOP)_wave/sim_$(TOP)_wave +$(TESTNAME) +TESTNAME=$(TESTNAME) +verilator+seed+$(SEED) \
 	  +WAVEFILE=$(WAVE_DIR)/$(WAVE_NAME).fst $(PLUSARGS) 2>&1 | tee $(REPORT)/wave_$(WAVE_NAME).log; \
