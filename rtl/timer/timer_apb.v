@@ -121,7 +121,7 @@ module timer_apb (
       cmp_ie_q   <= 1'b0;
       presc_q    <= 8'd0;
       cnt_q      <= 64'd0;
-      cmp_q      <= 64'd0;
+      cmp_q      <= {64{1'b1}};
       irq_q      <= 1'b0;
     end else begin
       if (wr_tcr && pstrb_i[0]) begin
