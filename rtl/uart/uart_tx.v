@@ -107,7 +107,7 @@ module uart_tx (
       tx_d      = 1'b0;
       shift_d   = data_i;
       par_en_d  = parity_i[0] | parity_i[1];
-      par_bit_d = (^data_i) ^ parity_i[0];   // even: ^data, odd: ~^data
+      par_bit_d = (^data_i) ^ parity_i[1];   // even: ^data, odd: ~^data
       stop2_d   = stop2_i;
     end
   end
