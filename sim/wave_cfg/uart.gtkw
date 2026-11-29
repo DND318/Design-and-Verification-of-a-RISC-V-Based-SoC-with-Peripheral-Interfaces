@@ -1,48 +1,47 @@
 [*] GTKWave save file for the uart class testbench (make wave TOP=uart)
 [*] open: gtkwave sim/wave/<file>.fst sim/wave_cfg/uart.gtkw
+[*] interface groups = TOP.testbench.u_wave_mirror.* (copies sampled every 0.5 ns, see scripts/gen_wave_mirror.py)
 [timestart] 0
 @28
 TOP.testbench.clk
 @800200
 -apb_if_0
 @28
-TOP.testbench.apb_if_0.psel
+TOP.testbench.u_wave_mirror.apb_if_0.psel
 @28
-TOP.testbench.apb_if_0.penable
+TOP.testbench.u_wave_mirror.apb_if_0.penable
 @28
-TOP.testbench.apb_if_0.pwrite
+TOP.testbench.u_wave_mirror.apb_if_0.pwrite
 @22
-TOP.testbench.apb_if_0.paddr[11:0]
+TOP.testbench.u_wave_mirror.apb_if_0.paddr[11:0]
 @22
-TOP.testbench.apb_if_0.pwdata[31:0]
+TOP.testbench.u_wave_mirror.apb_if_0.pwdata[31:0]
 @22
-TOP.testbench.apb_if_0.pstrb[3:0]
+TOP.testbench.u_wave_mirror.apb_if_0.pstrb[3:0]
 @22
-TOP.testbench.apb_if_0.prdata[31:0]
+TOP.testbench.u_wave_mirror.apb_if_0.prdata[31:0]
 @28
-TOP.testbench.apb_if_0.pready
+TOP.testbench.u_wave_mirror.apb_if_0.pready
 @28
-TOP.testbench.apb_if_0.pslverr
+TOP.testbench.u_wave_mirror.apb_if_0.pslverr
 @22
-TOP.testbench.apb_if_0.irq[7:0]
-@22
-TOP.testbench.apb_if_0.cyc[63:0]
+TOP.testbench.u_wave_mirror.apb_if_0.irq[7:0]
 @1000200
 -apb_if_0
 @800200
 -uart_if_0
 @28
-TOP.testbench.uart_if_0.rx
+TOP.testbench.u_wave_mirror.uart_if_0.rx
 @28
-TOP.testbench.uart_if_0.tx
+TOP.testbench.u_wave_mirror.uart_if_0.tx
 @28
-TOP.testbench.uart_if_0.tx_ser
+TOP.testbench.u_wave_mirror.uart_if_0.tx_ser
 @1000200
 -uart_if_0
 @800200
 -DUT internals
 @28
-TOP.testbench.u_dut.u_rx_sync.q_o[0:0]
+TOP.testbench.u_dut.u_rx.rx_i
 @22
 TOP.testbench.u_dut.u_rx.state_q[2:0]
 @22
