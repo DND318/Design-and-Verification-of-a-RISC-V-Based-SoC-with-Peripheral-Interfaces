@@ -60,7 +60,7 @@ module gpio_apb (
   // W1C clear first, then set, so a set in the same cycle wins.
   always @* begin
     is_d = is_q;
-    if (wr_is) is_d = 8'd0;
+    if (wr_is) is_d = is_d & ~pwdata_i[7:0];
     is_d = is_d | (rise & ie_q);
   end
 
