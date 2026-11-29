@@ -1,15 +1,4 @@
 `timescale 1ns/1ps
-// APB4 timer (RISC-V mtime/mtimecmp). 64-bit up counter {TDR1,TDR0} that
-// increments once per tick while TCR.timer_en = 1; a tick is every clock when
-// TCR.div_en = 0 and every 2^div_val clocks when TCR.div_en = 1 (div_val 0..8).
-// TISR.cmp_match = ({TDR1,TDR0} >= {TCMP1,TCMP0}), unsigned 64-bit.
-// irq_mtip_o = TIER.cmp_ie AND cmp_match, registered (one clock after the
-// condition changes in the registers).
-// Basic level only: no PSLVERR, no lock of TCR while enabled, no counter
-// clear on disable. A prohibited div_val (9..15) leaves div_val unchanged.
-// A software write to TDR0/TDR1 wins over the increment: in that cycle the
-// whole 64-bit counter does not increment; written bytes take PWDATA and all
-// other bytes keep their value.
 module timer_apb (
   input  wire        clk_i,
   input  wire        rst_ni,
@@ -91,7 +80,7 @@ module timer_apb (
     endcase
   end
 
-  wire tick = timer_en_q & (~div_en_q | (presc_q > presc_max));
+  wire tick = timer_en_q & (~div_en_q | (presc_q >= presc_max));
 
   always @* begin
     presc_d = presc_q + 8'd1;
@@ -121,7 +110,7 @@ module timer_apb (
       cmp_ie_q   <= 1'b0;
       presc_q    <= 8'd0;
       cnt_q      <= 64'd0;
-      cmp_q      <= 64'd0;
+      cmp_q      <= {64{1'b1}};
       irq_q      <= 1'b0;
     end else begin
       if (wr_tcr && pstrb_i[0]) begin
