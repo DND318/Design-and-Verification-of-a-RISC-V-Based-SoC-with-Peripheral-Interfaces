@@ -125,7 +125,7 @@ tests: build
 	@pass=0; fail=0; \
 	for t in $(TESTS); do \
 	  if $(MAKE) --no-print-directory run TOP=$(TOP) TESTNAME=$$t SIM=$(SIM) SEED=$(SEED) PLUSARGS="$(PLUSARGS)" > /dev/null 2>&1; \
-	  then pass=$$((pass+1)); echo "PASS $$t"; \
+	  then pass=$$((pass+1)); echo "PASS $$t (see sim/report/sim_$(TOP)_$$t.log)"; \
 	  else fail=$$((fail+1)); echo "FAIL $$t (see sim/report/sim_$(TOP)_$$t.log)"; fi; \
 	done; \
 	echo "tests: $$pass passed, $$fail failed"; [ $$fail -eq 0 ]
