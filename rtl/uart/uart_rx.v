@@ -59,7 +59,7 @@ module uart_rx (
         end
       end
       S_START: begin
-        if (cnt_q >= (half >> 1)) begin
+        if (cnt_q >= (half)) begin
           cnt_d = 16'd0;
           if (rx_i) begin
             state_d = S_IDLE;        // false start (glitch)
