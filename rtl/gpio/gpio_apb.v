@@ -55,7 +55,7 @@ module gpio_apb (
     .q_o    (in_sync)
   );
 
-  wire [7:0] rise = ~in_sync & in_prev_q;
+  wire [7:0] rise = in_sync & ~in_prev_q;
 
   // W1C clear first, then set, so a set in the same cycle wins.
   always @* begin
