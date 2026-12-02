@@ -1,10 +1,4 @@
 `timescale 1ns/1ps
-// APB4 interrupt controller. Collects the level interrupts of UART (bit 0),
-// SPI (bit 1), I2C (bit 2) and GPIO (bit 3), masks them with IRQ_ENABLE and
-// drives irq_meip_o = |(IRQ_PENDING & IRQ_ENABLE). IRQ_ID = index of the
-// lowest set bit of IRQ_STATUS plus 1 (0 = none). IRQ_ENABLE is the only
-// state; the inputs come from on-chip blocks in the same clock domain, so no
-// synchronizer is used. Basic level only: no PSLVERR.
 module irqc_apb (
   input  wire        clk_i,
   input  wire        rst_ni,
@@ -65,7 +59,7 @@ module irqc_apb (
 
   assign pready_o   = 1'b1;
   assign pslverr_o  = 1'b0;
-  assign irq_meip_o = |pending;
+ assign irq_meip_o = |status;
 
   wire unused_in = &{1'b0, paddr_i[1:0], pwdata_i[31:4], pstrb_i[3:1]};
 
