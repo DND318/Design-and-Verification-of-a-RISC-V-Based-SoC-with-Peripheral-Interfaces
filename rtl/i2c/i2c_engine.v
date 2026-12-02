@@ -1,16 +1,4 @@
 `timescale 1ns/1ps
-// I2C master bit/byte engine (single master, no clock stretching, no arbitration).
-// Executes one command: optional START / repeated START, optional byte (write
-// TXDATA and read the slave ACK, or read a byte and send ACK/NACK), optional STOP.
-// Every SCL bit is four quarter periods of (prescale_i + 1) clocks:
-//   q0 SCL low, SDA held | q1 SCL low, SDA changes | q2 SCL high | q3 SCL high, sample at its end
-// so f_SCL = f_clk / (4 * (prescale_i + 1)) and SDA only changes while SCL is low,
-// one quarter after SCL fell (hold) and one quarter before SCL rises (setup).
-// START: q0 release SDA, q1 release SCL, q2 pull SDA low, q3 pull SCL low.
-// STOP : q0 SCL low (hold), q1 pull SDA low, q2 release SCL, q3 release SDA (bus free).
-// After a byte without STOP: one more quarter with SCL low, then SDA is released
-// and SCL stays low until the next command.
-// Open-drain outputs: *_oe_o = 1 pulls the line Low, 0 releases it.
 module i2c_engine (
   input  wire        clk_i,
   input  wire        rst_ni,
@@ -130,7 +118,7 @@ module i2c_engine (
           case (phase_q)
             2'd0: begin                    // q1: put the bit on SDA
               if (bitcnt_q == 4'd8)
-                sda_oe_d = read_q & nack_q;             // master ACK on read, release on write
+                sda_oe_d = read_q & ~nack_q;             // master ACK on read, release on write
               else
                 sda_oe_d = write_q & ~shift_q[7];       // data bit on write, release on read
             end
