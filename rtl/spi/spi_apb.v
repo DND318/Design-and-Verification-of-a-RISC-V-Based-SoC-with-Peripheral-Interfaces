@@ -1,20 +1,4 @@
 `timescale 1ns/1ps
-// SPI master, APB4 slave at APB slot 1 (0x1000_1000). Registers per regmap.py
-// SPI: CTRL, CLKDIV, CS, STATUS, TXDATA, RXDATA, IER, ISR. 16-byte TX and RX
-// FIFOs (sync_fifo, first-word fall-through) around spi_engine.
-// - While CTRL.spi_en = 1, bytes in the TX FIFO are sent back to back: the
-//   next byte is loaded in the same clock in which the previous frame ends.
-//   Clearing spi_en lets the current frame finish; no new frame starts.
-// - Every finished frame pushes the received byte into the RX FIFO, or sets
-//   ISR.rx_ovr (byte lost) when the RX FIFO is full in that clock.
-// - ISR.done sets when a frame ends while the TX FIFO is empty.
-// - ISR bits are W1C; a set in the same clock as a clear wins.
-// - irq_spi_o = OR(ISR & IER). CS.cs_n drives spi_cs_no directly.
-// - TXDATA write while the TX FIFO is full drops the byte (no flag in this
-//   register map). RXDATA read while empty returns 0.
-// - pready_o = 1, pslverr_o = 0 (advanced (*) checks not built).
-// spi_miso_i is synchronized inside spi_engine (sync_2ff); see its header
-// for the MISO sampling scheme.
 module spi_apb (
   input  wire        clk_i,
   input  wire        rst_ni,
@@ -119,7 +103,7 @@ module spi_apb (
   always @* begin
     isr_d = isr_q;
     if (wr_b0 && (waddr == A_ISR)) isr_d = isr_d & ~pwdata_i[1:0];
-    if (eng_done)                  isr_d[0] = 1'b1;
+    if (eng_done && tx_empty) isr_d[0] = 1'b1;
     if (rx_ovf)                    isr_d[1] = 1'b1;
   end
 

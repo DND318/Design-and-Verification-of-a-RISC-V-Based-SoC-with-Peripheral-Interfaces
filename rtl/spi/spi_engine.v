@@ -1,34 +1,4 @@
 `timescale 1ns/1ps
-// SPI master shift engine: one full-duplex 8-bit frame per start_i, mode 0-3
-// (cpol_i, cpha_i), MSB or LSB first. cpha, lsb_first and clk_div are latched
-// when a frame starts, and SCLK follows cpol_i only while idle, so a register
-// change while busy affects only the next frame.
-//
-// SCLK: half period = clk_div + 1 clocks, f_SCLK = f_clk / (2 x (clk_div + 1)).
-// SCLK idles at CPOL. A frame is: one half period with SCLK idle, then 16 SCLK
-// edges one half period apart, then a short tail (see MISO below).
-//   CPHA = 0: MOSI shows bit 0 when the frame starts (one half period before
-//             the first edge), is sampled on odd edges 1,3..15 and changes on
-//             even edges 2..14.
-//   CPHA = 1: MOSI changes on odd edges 1,3..15 and is sampled on even edges
-//             2,4..16.
-//
-// MISO timing: spi_miso_i passes the 2-FF synchronizer (sync_2ff) here, so
-// the synchronized value at clock n is the pin value seen at clock edge n-2.
-// When the engine launches a sampling SCLK edge at clock edge k, it marks a
-// sample in a 2-stage pipeline (pend_q) and shifts the synchronized MISO into
-// the RX register at clock edge k+2. That value is the pin as it was at clock
-// edge k, i.e. exactly at the sampling SCLK edge (before a slave can react to
-// it). The data is therefore taken in the middle of its valid window, which
-// runs from the slave's previous shift edge (k - half period) to its next
-// shift edge (k + half period). This holds for every clk_div including 0
-// (half period of one clock) with a slave that changes MISO right after its
-// shift edge. Cost: the frame ends at most 3 clocks after the 16th edge,
-// when the last sample has left the pipeline.
-//
-// Handshake: ready_o = 1 when a new frame may start (idle, or the clock in
-// which the current frame ends: done_o = 1). start_i && ready_o loads
-// tx_data_i. done_o is a one-clock pulse with the received byte on rx_data_o.
 module spi_engine (
   input  wire       clk_i,
   input  wire       rst_ni,
@@ -92,7 +62,7 @@ module spi_engine (
 
     // Shift in the MISO bit sampled two clocks ago.
     if (pend_q[1]) begin
-      if (lsb_q) rx_sh_d = {rx_sh_q[6:0], miso_sync};
+      if (lsb_q) rx_sh_d = {miso_sync, rx_sh_q[7:1]};
       else       rx_sh_d = {rx_sh_q[6:0], miso_sync};
     end
 
