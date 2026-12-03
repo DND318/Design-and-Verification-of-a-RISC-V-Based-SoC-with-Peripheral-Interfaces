@@ -58,8 +58,8 @@ module axi_lite_to_apb #(
   reg [31:0] rdata_q;
   reg        err_q;
 
-  wire start_rd = (state_q == S_IDLE) && s_arvalid_i;
-  wire start_wr = (state_q == S_IDLE) && !start_rd && s_awvalid_i && s_wvalid_i;
+  wire start_wr = (state_q == S_IDLE) && s_awvalid_i && s_wvalid_i;
+  wire start_rd = (state_q == S_IDLE) && !start_wr && s_arvalid_i;
   wire [3:0] wr_slot = s_awaddr_i[15:12];
   wire [3:0] rd_slot = s_araddr_i[15:12];
 
