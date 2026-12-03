@@ -76,7 +76,7 @@ module axi_lite_xbar_1x2 (
   function [1:0] decode;
     input [31:14] addr;
     begin
-      if (addr[31:14] <= 18'd1)          decode = T_SRAM;
+      if (addr[31:14] == 18'd0)          decode = T_SRAM;
       else if (addr[31:16] == 16'h1000)  decode = T_APB;
       else                               decode = T_ERR;
     end
