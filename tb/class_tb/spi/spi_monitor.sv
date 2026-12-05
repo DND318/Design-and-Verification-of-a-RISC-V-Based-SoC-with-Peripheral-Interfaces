@@ -22,10 +22,10 @@ class spi_monitor;
     join
   endtask
 
-  function void report(spi_packet p);
+  task report(spi_packet p);
     $display("%0t: [spi_monitor] %s", $time, p.sprint());
     m2s_mb.put(p);
-  endfunction
+  endtask
 
   task report_late(spi_packet p);
     fork

@@ -20,14 +20,14 @@ class i2c_monitor;
     this.cfg     = cfg;
   endfunction
 
-  function void report(i2c_packet p);
+  task report(i2c_packet p);
     p.t_ok  = t_ok;
     p.t_msg = t_msg;
     t_ok  = 1;
     t_msg = "";
     $display("%0t: [i2c_monitor] %s", $time, p.sprint());
     m2s_mb.put(p);
-  endfunction
+  endtask
 
   // One timing check (only while the DUT drives the bus)
   function void tcheck(bit ok, string what);
