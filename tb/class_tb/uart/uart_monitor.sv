@@ -37,10 +37,10 @@ class uart_monitor;
     return pkt;
   endfunction
 
-  function void report(uart_packet pkt);
+  task report(uart_packet pkt);
     $display("%0t: [uart_monitor] %s", $time, pkt.sprint());
     m2s_mb.put(pkt);
-  endfunction
+  endtask
 
   // End of a frame: reported LATE clocks later, in the background, so the
   // DUT (2-flop synchronizer, sampling in the middle of the stop bit, FIFO

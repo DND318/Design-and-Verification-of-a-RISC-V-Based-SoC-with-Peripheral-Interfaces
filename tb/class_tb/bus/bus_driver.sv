@@ -39,43 +39,45 @@ class bus_driver;
     end
   endtask
 
-  task count_ready(input int p);
+    task count_ready(input int p);
+    virtual cpu_if v = cpu_vif[p];      
     while (1) begin
-      @(posedge cpu_vif[p].clk);
-      if (cpu_vif[p].rst_n === 1'b1 && cpu_vif[p].ready === 1'b1) begin
+      @(posedge v.clk);
+      if (v.rst_n === 1'b1 && v.ready === 1'b1) begin
         n_ready[p]++;
-        vplan_pkg::chk_at("BUS-15", cpu_vif[p].req === 1'b1,
+        vplan_pkg::chk_at("BUS-15", v.req === 1'b1,
                           $sformatf("[bus_driver] CPU port %0d: mem_ready without a request", p));
       end
     end
   endtask
 
   task cpu_req(bus_packet pkt);
-    int unsigned n0, cyc;
-    int          p = pkt.port;
-    if (cpu_vif[p].req !== 1'b1) begin
-      @(posedge cpu_vif[p].clk);
+    int unsigned   n0, cyc;
+    int            p = pkt.port;
+    virtual cpu_if v = cpu_vif[p];
+    if (v.req !== 1'b1) begin
+      @(posedge v.clk);
       #1;
     end
     n0  = n_ready[p];
     cyc = 0;
-    cpu_vif[p].req   = 1'b1;
-    cpu_vif[p].we    = pkt.we;
-    cpu_vif[p].instr = pkt.instr;
-    cpu_vif[p].addr  = pkt.addr;
-    cpu_vif[p].wdata = pkt.wdata;
-    cpu_vif[p].wstrb = pkt.we ? pkt.wstrb : 4'h0;
+    v.req   = 1'b1;
+    v.we    = pkt.we;
+    v.instr = pkt.instr;
+    v.addr  = pkt.addr;
+    v.wdata = pkt.wdata;
+    v.wstrb = pkt.we ? pkt.wstrb : 4'h0;
     do begin
-      @(negedge cpu_vif[p].clk);
+      @(negedge v.clk);
       cyc++;
-    end while (cpu_vif[p].ready !== 1'b1 && cyc < 500);
-    pkt.rdata = cpu_vif[p].rdata;
-    pkt.err   = cpu_vif[p].err;
-    @(posedge cpu_vif[p].clk);
+    end while (v.ready !== 1'b1 && cyc < 500);
+    pkt.rdata = v.rdata;
+    pkt.err   = v.err;
+    @(posedge v.clk);
     #1;
     pkt.n_ready = n_ready[p] - n0;
     if (!pkt.keep) begin
-      cpu_vif[p].req = 1'b0; cpu_vif[p].we = 1'b0; cpu_vif[p].instr = 1'b0; cpu_vif[p].wstrb = 4'h0;
+      v.req = 1'b0; v.we = 1'b0; v.instr = 1'b0; v.wstrb = 4'h0;
     end
   endtask
 
