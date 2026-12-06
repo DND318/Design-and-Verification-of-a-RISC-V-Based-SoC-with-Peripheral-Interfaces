@@ -42,13 +42,14 @@ class irqc_scoreboard;
 
   task run();
     irqc_packet g;
-    apb_packet  a;
-    bit         have_a;
+    apb_packet  a, p;
+    bit         have_a, xa;
     while (1) begin
       irqc_m2s_mb.get(g);
       n_edges++;
       have_a = 1'b0;
-      while (apb_m2s_mb.try_peek(a) && a.edge_no <= g.edge_no) begin
+      while (apb_m2s_mb.try_peek(p)) begin
+        if (p.edge_no > g.edge_no) break;
         void'(apb_m2s_mb.try_get(a));
         if (a.edge_no == g.edge_no) have_a = 1'b1;
       end
@@ -57,7 +58,9 @@ class irqc_scoreboard;
         lines_at_edge = g.irq_in;
         continue;
       end
-      if (have_a && a.xfer && a.rst_n) begin
+      xa = 1'b0;
+      if (have_a) xa = a.xfer && a.rst_n;
+      if (xa) begin
         n_xfer++;
         if (en_fc) sample_apb_fc(a);
         check(a.pready && !a.pslverr, $sformatf("[scoreboard] %s: PREADY=%b PSLVERR=%b", a.sprint(), a.pready, a.pslverr));
