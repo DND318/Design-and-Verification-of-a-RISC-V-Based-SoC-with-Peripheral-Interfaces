@@ -70,14 +70,18 @@ class gpio_scoreboard;
 
   task run();
     gpio_packet g;
-    apb_packet  a;
-    bit         have_a;
+    apb_packet  a, p;
+    bit         have_a, xa, wr;
+    bit [11:0]  s_addr;
+    bit [31:0]  s_data;
+    bit [3:0]   s_strb;
     while (1) begin
       gpio_m2s_mb.get(g);
       n_edges++;
       // APB packet of this edge, if any (put at the rising edge, before this falling edge)
       have_a = 1'b0;
-      while (apb_m2s_mb.try_peek(a) && a.edge_no <= g.edge_no) begin
+      while (apb_m2s_mb.try_peek(p)) begin
+        if (p.edge_no > g.edge_no) break;
         void'(apb_m2s_mb.try_get(a));
         if (a.edge_no == g.edge_no) have_a = 1'b1;
       end
@@ -86,7 +90,13 @@ class gpio_scoreboard;
         pin_next = g.gpio_i;
         continue;
       end
-      if (have_a && a.xfer && a.rst_n) begin
+      xa = 1'b0; wr = 1'b0; s_addr = '0; s_data = '0; s_strb = '0;
+      if (have_a) begin
+        xa = a.xfer && a.rst_n;
+        wr = xa && a.write;
+        s_addr = a.addr; s_data = a.data; s_strb = a.strb;
+      end
+      if (xa) begin
         n_xfer++;
         if (en_fc) sample_apb_fc(a);
         check(a.pready && !a.pslverr, $sformatf("[scoreboard] %s: PREADY=%b PSLVERR=%b", a.sprint(), a.pready, a.pslverr));
@@ -97,8 +107,7 @@ class gpio_scoreboard;
         end
         if (verbose) $display("%0t: [scoreboard] Get packet from monitor: %s", $time, a.sprint());
       end
-      step(have_a && a.xfer && a.rst_n && a.write, a == null ? 12'h0 : a.addr,
-           a == null ? 32'h0 : a.data, a == null ? 4'h0 : a.strb, pin_next);
+      step(wr, s_addr, s_data, s_strb, pin_next);
       pin_next = g.gpio_i;
       m_edge   = g.edge_no;
       check(g.gpio_o === out_r && g.gpio_oe === oe_r,

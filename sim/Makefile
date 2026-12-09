@@ -12,7 +12,8 @@
 #   make soc  [PROG=hello] [SIM=verilator|xsim]          build sw/tests/<PROG>.c and run it on tb_soc_top
 #   make uvm  [TOP=sync_fifo] TEST=fifo_smoke_test [SEED=n] [COV=1]   UVM on XSim
 #   make regress [TOP=sync_fifo] [SEEDS=5] [COV=1]       all UVM tests x seeds
-#   make cov                                             coverage report (xcrg, HTML)
+#   make cov [TOPS="uart spi ..."] [CSEEDS="1 2"]        XSim coverage of the class TBs (functional + code):
+#                                                        sim/report/cov/<TOP>/ (xcrg HTML + text)
 #   make riscv-tests [SUITES="rv32ui rv32um rv32mi local"] [WAIT=3] [SEED=n] [TB=cpu_wrapper|cpu_axi]
 #                                                        riscv-tests on tb_cpu_wrapper or tb_cpu_axi (Verilator)
 #   make vplan [BLOCKS="UART SPI ..."] [VPFLAGS=--skip-programs]
@@ -58,7 +59,7 @@ XELAB_FLAGS     := -timescale 1ns/1ps -debug typical --nolog
 COVDB           := $(WORK)/xsim_cov
 
 ifeq ($(COV),1)
-XELAB_COV := -cc_type sbct -cc_db $(TEST)_$(SEED) -cc_dir $(COVDB)
+XELAB_COV := -cc_type sbct -cov_db_dir $(COVDB) -cov_db_name $(TEST)_$(SEED)
 XSIM_COV  := -cov_db_dir $(COVDB) -cov_db_name $(TEST)_$(SEED)
 endif
 XSIM_PLUSARGS := $(patsubst +%,-testplusarg %,$(PLUSARGS))
@@ -204,12 +205,10 @@ regress:
 	done; done; \
 	echo "regress: $$pass passed, $$fail failed"; [ $$fail -eq 0 ]
 
+TOPS   ?= uart spi i2c timer irqc gpio bus
+CSEEDS ?= 1
 cov:
-	@mkdir -p $(REPORT)
-	cd $(WORK) && xcrg -report_format html -dir xsim.covdb -report_dir $(REPORT)/cov_func
-	@if [ -d $(COVDB) ]; then cd $(WORK) && \
-	  xcrg -cc_report -cc_dir $(COVDB) -report_format html -report_dir $(REPORT)/cov_code; fi
-	@echo "Open sim/report/cov_func/dashboard.html"
+	SEEDS="$(CSEEDS)" bash $(PROJ_ROOT)/scripts/xsim_cov.sh $(TOPS)
 
 riscv-tests:
 	@mkdir -p $(REPORT)
