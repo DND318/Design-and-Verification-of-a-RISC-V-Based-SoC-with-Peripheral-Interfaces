@@ -2,7 +2,7 @@
 `ifndef VERILATOR
   apb_packet  apb_trans;
   uart_packet frm_trans;
-  bit [5:0]   cv_ier, cv_isr;
+  bit [5:0]   cv_ier, cv_isr, cv_fire;
 
   covergroup APB_GROUP;
     apb_transfer: coverpoint apb_trans.write { bins apb_read = {0}; bins apb_write = {1}; }
@@ -45,16 +45,29 @@
 
   covergroup IRQ_GROUP;
     irq_enable: coverpoint cv_ier {
-      bins tx_empty_ie = {6'h01}; bins rx_ne_ie = {6'h02}; bins parity_err_ie = {6'h04};
-      bins frame_err_ie = {6'h08}; bins overrun_ie = {6'h10}; bins tx_ovf_ie = {6'h20};
-      bins others = default;
+      wildcard bins tx_empty_ie = {6'b?????1};
+      wildcard bins rx_ne_ie = {6'b????1?};
+      wildcard bins parity_err_ie = {6'b???1??};
+      wildcard bins frame_err_ie = {6'b??1???};
+      wildcard bins overrun_ie = {6'b?1????};
+      wildcard bins tx_ovf_ie = {6'b1?????};
     }
     irq_status: coverpoint cv_isr {
-      bins tx_empty = {6'h01}; bins rx_ne = {6'h02}; bins parity_err = {6'h04};
-      bins frame_err = {6'h08}; bins overrun = {6'h10}; bins tx_ovf = {6'h20};
-      bins others = default;
+      wildcard bins tx_empty = {6'b?????1};
+      wildcard bins rx_ne = {6'b????1?};
+      wildcard bins parity_err = {6'b???1??};
+      wildcard bins frame_err = {6'b??1???};
+      wildcard bins overrun = {6'b?1????};
+      wildcard bins tx_ovf = {6'b1?????};
     }
-    irq_gating: cross irq_enable, irq_status;
+    irq_fire: coverpoint cv_fire {
+      wildcard bins tx_empty_irq = {6'b?????1};
+      wildcard bins rx_ne_irq = {6'b????1?};
+      wildcard bins parity_err_irq = {6'b???1??};
+      wildcard bins frame_err_irq = {6'b??1???};
+      wildcard bins overrun_irq = {6'b?1????};
+      wildcard bins tx_ovf_irq = {6'b1?????};
+    }
   endgroup
 
   function void sample_apb_fc(apb_packet pkt);
@@ -68,8 +81,9 @@
   endfunction
 
   function void sample_irq_fc(bit [5:0] ier, bit [5:0] isr);
-    cv_ier = ier;
-    cv_isr = isr;
+    cv_ier  = ier;
+    cv_isr  = isr;
+    cv_fire = ier & isr;
     IRQ_GROUP.sample();
   endfunction
 

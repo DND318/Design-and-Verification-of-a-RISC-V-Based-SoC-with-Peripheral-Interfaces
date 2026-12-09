@@ -34,7 +34,7 @@
       bins write_stop      = {5'b00110};
       bins start_write_stop= {5'b00111};
       bins read_ack        = {5'b01000};
-      bins start_read      = {5'b01001};
+      ignore_bins start_read = {5'b01001};   // illegal: START + read
       bins read_nack       = {5'b11000};
       bins read_nack_stop  = {5'b11010};
       bins others          = default;

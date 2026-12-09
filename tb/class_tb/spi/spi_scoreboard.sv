@@ -85,6 +85,7 @@ class spi_scoreboard;
       return;
     end
     // irq pin: the value at this edge comes from the state before this edge
+    if (quiet() && en_fc) sample_irq_fc(ier, isr());
     if (quiet())
       check(p.irq[0] === |(isr() & ier),
             $sformatf("[scoreboard] irq_spi_o = %b, model expects %b (ISR %h, IER %h)",
@@ -108,7 +109,6 @@ class spi_scoreboard;
         10'd7: begin
           exp = {30'd0, isr()};
           cmp = quiet();
-          if (cmp && en_fc) sample_irq_fc(ier, isr());
         end
         default: exp = 32'd0;
       endcase
