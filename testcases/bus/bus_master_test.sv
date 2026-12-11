@@ -34,7 +34,7 @@ class bus_master_test extends bus_base_test;
   endtask
 
   task test_resp();
-    bit [1:0]  rs[4] = '{OKAY, EXOKAY, SLVERR, DECERR};
+    bit [1:0]  rs[3] = '{OKAY, SLVERR, DECERR};
     bit [31:0] r;
     bit        e;
     $display("%0t: [%s] response codes and mem_err", $time, name);

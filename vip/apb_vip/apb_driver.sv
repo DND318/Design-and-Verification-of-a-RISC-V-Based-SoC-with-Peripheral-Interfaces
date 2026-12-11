@@ -30,10 +30,17 @@ class apb_driver;
         end
         APB_SETUP_ONLY: begin
           @(posedge vif.clk); #1;
+          amba_sva_pkg::apb_inject++;
           vif.psel = 1'b1; vif.penable = 1'b0; vif.pwrite = p.write;
           vif.paddr = p.addr; vif.pwdata = p.data; vif.pstrb = p.strb;
           @(posedge vif.clk); #1;
           vif.psel = 1'b0; vif.pwrite = 1'b0; vif.pstrb = 4'h0;
+          fork
+            begin
+              @(posedge vif.clk); #1;
+              amba_sva_pkg::apb_inject--;
+            end
+          join_none
         end
         default: begin
           drive_xfer(p, in_b2b);

@@ -5,6 +5,7 @@
 -i testcases/timer
 rtl/timer/timer_apb.v
 tb/common/vplan_pkg.sv
+sva/amba_sva_pkg.sv
 sva/apb_slave_sva.sv
 sva/timer_sva.sv
 sva/timer_bind.sv
