@@ -68,7 +68,7 @@ XSIM_PLUSARGS := $(patsubst +%,-testplusarg %,$(PLUSARGS))
 absf = mkdir -p $(WORK) && sed -E 's\#^(-i[[:space:]]+)?([^-/[:space:]][^[:space:]]*)\#\1$(PROJ_ROOT)/\2\#' \
        $(PROJ_ROOT)/sim/$(1) > $(WORK)/$(basename $(1)).abs.f
 
-.PHONY: all lint build sim run tests wave units soc uvm regress cov riscv-tests vplan spec check-tools clean
+.PHONY: all lint build sim run tests wave units soc uvm regress cov riscv-tests vplan mutants spec check-tools clean
 
 all: lint sim
 
@@ -225,3 +225,8 @@ spec:
 
 clean:
 	rm -rf $(WORK) $(REPORT) $(WAVE_DIR)
+
+# Bug injection: each mutant of scripts/sva_mutants.py, who detects it (TB / SVA)
+MSET ?= all
+mutants:
+	python3 $(PROJ_ROOT)/scripts/sva_mutants.py --set $(MSET)

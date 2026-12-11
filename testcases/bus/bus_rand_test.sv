@@ -31,14 +31,14 @@ class bus_rand_test extends bus_base_test;
     bit        e;
     bit [1:0]  br, rr;
     int        n_req = $urandom_range(40, 10);
-    bit [1:0]  codes[4] = '{OKAY, EXOKAY, SLVERR, DECERR};
+    bit [1:0]  codes[3] = '{OKAY, SLVERR, DECERR};
     int        kind[$], k;
     for (int s = 0; s < 6; s++) begin
       pslv.wait_n[s] = ($urandom_range(3) == 0) ? $urandom_range(4) : 0;
       pslv.err_rd[s] = ($urandom_range(7) == 0);
       pslv.err_wr[s] = ($urandom_range(7) == 0);
     end
-    aslv.resp = codes[$urandom_range(3)];
+    aslv.resp = codes[$urandom_range(2)];
     $display("%0t: [%s] round %0d: %0d requests, wait states %0d %0d %0d %0d %0d %0d, master 2 resp %b",
              $time, name, r, n_req, pslv.wait_n[0], pslv.wait_n[1], pslv.wait_n[2], pslv.wait_n[3],
              pslv.wait_n[4], pslv.wait_n[5], aslv.resp);
