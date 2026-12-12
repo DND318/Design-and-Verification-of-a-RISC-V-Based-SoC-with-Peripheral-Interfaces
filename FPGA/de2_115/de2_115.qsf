@@ -1,0 +1,212 @@
+# Quartus project settings for the RISC-V SoC on the Terasic DE2-115.
+# Pin locations and I/O standards taken from the DE2-115 pin list and checked
+# against two independent copies of the board pin file (all 60 pins agree); the 13 LCD pins come from Table 4-6 and the 2 header UART pins from Table 4-12 of the manual.
+set_global_assignment -name FAMILY "Cyclone IV E"
+# DE2-115 FPGA: Cyclone IV E EP4CE115F29C7 (speed grade 7, as marked on the board).
+set_global_assignment -name DEVICE EP4CE115F29C7
+set_global_assignment -name TOP_LEVEL_ENTITY de2_115_top
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
+set_global_assignment -name SDC_FILE de2_115.sdc
+set_global_assignment -name VERILOG_INPUT_VERSION VERILOG_2001
+# One compilation unit for all files, so `defines from rv32_defines.vh reach every module
+set_global_assignment -name VERILOG_CU_MODE MFCU
+set_global_assignment -name STRATIX_DEVICE_IO_STANDARD "3.3-V LVTTL"
+set_global_assignment -name RESERVE_ALL_UNUSED_PINS_WEAK_PULLUP "AS INPUT TRI-STATED WITH WEAK PULL-UP"
+
+# RTL (paths relative to this directory, same order as sim/rtl.f; the
+# `define header must come first)
+set_global_assignment -name VERILOG_FILE ../../rtl/pkg/rv32_defines.vh
+set_global_assignment -name VERILOG_FILE ../../rtl/common/sync_2ff.v
+set_global_assignment -name VERILOG_FILE ../../rtl/common/rst_sync.v
+set_global_assignment -name VERILOG_FILE ../../rtl/common/sync_fifo.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_decoder.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_imm_gen.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_alu.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_branch_unit.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_lsu.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_muldiv.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_regfile.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_csr.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/rv32_core.v
+set_global_assignment -name VERILOG_FILE ../../rtl/riscv_core/cpu_wrapper.v
+set_global_assignment -name VERILOG_FILE ../../rtl/bus/axi_lite_master.v
+set_global_assignment -name VERILOG_FILE ../../rtl/bus/axi_lite_xbar_1x2.v
+set_global_assignment -name VERILOG_FILE ../../rtl/bus/axi_lite_to_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/mem/sram_sp.v
+set_global_assignment -name VERILOG_FILE ../../rtl/mem/axi_lite_sram.v
+set_global_assignment -name VERILOG_FILE ../../rtl/uart/uart_tx.v
+set_global_assignment -name VERILOG_FILE ../../rtl/uart/uart_rx.v
+set_global_assignment -name VERILOG_FILE ../../rtl/uart/uart_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/spi/spi_engine.v
+set_global_assignment -name VERILOG_FILE ../../rtl/spi/spi_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/i2c/i2c_engine.v
+set_global_assignment -name VERILOG_FILE ../../rtl/i2c/i2c_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/timer/timer_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/irqc/irqc_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/gpio/gpio_apb.v
+set_global_assignment -name VERILOG_FILE ../../rtl/soc/soc_top.v
+set_global_assignment -name VERILOG_FILE de2_115_top.v
+
+# Pins
+set_location_assignment PIN_Y2 -to CLOCK_50
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to CLOCK_50
+set_location_assignment PIN_M23 -to KEY[0]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to KEY[0]
+set_location_assignment PIN_M21 -to KEY[1]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to KEY[1]
+set_location_assignment PIN_N21 -to KEY[2]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to KEY[2]
+set_location_assignment PIN_R24 -to KEY[3]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to KEY[3]
+set_location_assignment PIN_AB28 -to SW[0]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[0]
+set_location_assignment PIN_AC28 -to SW[1]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[1]
+set_location_assignment PIN_AC27 -to SW[2]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[2]
+set_location_assignment PIN_AD27 -to SW[3]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[3]
+set_location_assignment PIN_AB27 -to SW[4]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[4]
+set_location_assignment PIN_AC26 -to SW[5]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[5]
+set_location_assignment PIN_AD26 -to SW[6]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[6]
+set_location_assignment PIN_AB26 -to SW[7]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[7]
+set_location_assignment PIN_AC25 -to SW[8]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[8]
+set_location_assignment PIN_AB25 -to SW[9]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[9]
+set_location_assignment PIN_AC24 -to SW[10]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[10]
+set_location_assignment PIN_AB24 -to SW[11]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[11]
+set_location_assignment PIN_AB23 -to SW[12]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[12]
+set_location_assignment PIN_AA24 -to SW[13]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[13]
+set_location_assignment PIN_AA23 -to SW[14]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[14]
+set_location_assignment PIN_AA22 -to SW[15]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[15]
+set_location_assignment PIN_Y24 -to SW[16]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[16]
+set_location_assignment PIN_Y23 -to SW[17]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to SW[17]
+set_location_assignment PIN_G19 -to LEDR[0]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[0]
+set_location_assignment PIN_F19 -to LEDR[1]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[1]
+set_location_assignment PIN_E19 -to LEDR[2]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[2]
+set_location_assignment PIN_F21 -to LEDR[3]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[3]
+set_location_assignment PIN_F18 -to LEDR[4]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[4]
+set_location_assignment PIN_E18 -to LEDR[5]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[5]
+set_location_assignment PIN_J19 -to LEDR[6]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[6]
+set_location_assignment PIN_H19 -to LEDR[7]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[7]
+set_location_assignment PIN_J17 -to LEDR[8]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[8]
+set_location_assignment PIN_G17 -to LEDR[9]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[9]
+set_location_assignment PIN_J15 -to LEDR[10]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[10]
+set_location_assignment PIN_H16 -to LEDR[11]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[11]
+set_location_assignment PIN_J16 -to LEDR[12]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[12]
+set_location_assignment PIN_H17 -to LEDR[13]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[13]
+set_location_assignment PIN_F15 -to LEDR[14]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[14]
+set_location_assignment PIN_G15 -to LEDR[15]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[15]
+set_location_assignment PIN_G16 -to LEDR[16]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[16]
+set_location_assignment PIN_H15 -to LEDR[17]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDR[17]
+set_location_assignment PIN_E21 -to LEDG[0]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[0]
+set_location_assignment PIN_E22 -to LEDG[1]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[1]
+set_location_assignment PIN_E25 -to LEDG[2]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[2]
+set_location_assignment PIN_E24 -to LEDG[3]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[3]
+set_location_assignment PIN_H21 -to LEDG[4]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[4]
+set_location_assignment PIN_G20 -to LEDG[5]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[5]
+set_location_assignment PIN_G22 -to LEDG[6]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[6]
+set_location_assignment PIN_G21 -to LEDG[7]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[7]
+set_location_assignment PIN_F17 -to LEDG[8]
+set_instance_assignment -name IO_STANDARD "2.5 V" -to LEDG[8]
+set_location_assignment PIN_G12 -to UART_RXD
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to UART_RXD
+set_location_assignment PIN_G9 -to UART_TXD
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to UART_TXD
+set_location_assignment PIN_D14 -to EEP_I2C_SCLK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to EEP_I2C_SCLK
+set_location_assignment PIN_E14 -to EEP_I2C_SDAT
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to EEP_I2C_SDAT
+set_location_assignment PIN_AE13 -to SD_CLK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SD_CLK
+set_location_assignment PIN_AD14 -to SD_CMD
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SD_CMD
+set_location_assignment PIN_AE14 -to SD_DAT[0]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SD_DAT[0]
+set_location_assignment PIN_AF13 -to SD_DAT[1]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SD_DAT[1]
+set_location_assignment PIN_AB14 -to SD_DAT[2]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SD_DAT[2]
+set_location_assignment PIN_AC14 -to SD_DAT[3]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to SD_DAT[3]
+
+# Character LCD (DE2-115 user manual, Table 4-6)
+set_location_assignment PIN_L3 -to LCD_DATA[0]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[0]
+set_location_assignment PIN_L1 -to LCD_DATA[1]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[1]
+set_location_assignment PIN_L2 -to LCD_DATA[2]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[2]
+set_location_assignment PIN_K7 -to LCD_DATA[3]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[3]
+set_location_assignment PIN_K1 -to LCD_DATA[4]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[4]
+set_location_assignment PIN_K2 -to LCD_DATA[5]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[5]
+set_location_assignment PIN_M3 -to LCD_DATA[6]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[6]
+set_location_assignment PIN_M5 -to LCD_DATA[7]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_DATA[7]
+set_location_assignment PIN_L4 -to LCD_EN
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_EN
+set_location_assignment PIN_M1 -to LCD_RW
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_RW
+set_location_assignment PIN_M2 -to LCD_RS
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_RS
+set_location_assignment PIN_L5 -to LCD_ON
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_ON
+set_location_assignment PIN_L6 -to LCD_BLON
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to LCD_BLON
+
+# UART on expansion header JP5 (3.3 V USB-TTL cable): GPIO[0] = RX, GPIO[1] = TX (manual Table 4-12)
+set_location_assignment PIN_AB22 -to EX_UART_RXD
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to EX_UART_RXD
+set_location_assignment PIN_AC15 -to EX_UART_TXD
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to EX_UART_TXD
+
+# Weak pull-ups on lines that a device may leave floating
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to EEP_I2C_SDAT
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to EX_UART_RXD
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to SD_DAT[0]
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to SD_DAT[1]
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to SD_DAT[2]
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to SD_CMD
