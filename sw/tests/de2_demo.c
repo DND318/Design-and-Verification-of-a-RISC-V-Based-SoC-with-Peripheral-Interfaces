@@ -35,6 +35,7 @@
 
 static volatile uint32_t ticks;
 static volatile uint32_t sw_events;
+static volatile uint32_t last_exc;            /* mcause of the last exception (calculator lw/sw) */
 static volatile uint32_t gpio_shadow;      /* last value written to GPIO_OUT */
 static uint32_t lcd_ready;                 /* LCD initialised: results also go to row 2 */
 static char     summary[17];               /* last self-test summary line */
@@ -99,6 +100,7 @@ uint32_t trap_handler(uint32_t mcause, uint32_t mepc)
         }
         return mepc;
     }
+    last_exc = mcause;
     uart_puts("\n!! exception mcause=");
     uart_puthex(mcause);
     uart_puts(" mepc=");
@@ -152,7 +154,7 @@ static void lcd_init(void)
 }
 
 /* Write one 16-character line (row 0 or 1), padded with spaces */
-static void lcd_line(uint32_t row, const char *s)
+__attribute__((noinline)) static void lcd_line(uint32_t row, const char *s)
 {
     lcd_cmd(row ? 0xC0 : 0x80);
     for (int i = 0; i < 16; i++)
@@ -461,9 +463,476 @@ static void self_test(void)
     gpio_update(GP_LED_TEST, 0);
 }
 
+#pragma GCC push_options
+#pragma GCC optimize("Os", "no-tree-loop-distribute-patterns")  /* small code, speed does not matter */
+/* ---------------- instruction mode (key 'c') ----------------
+   The typed instruction is encoded into a 32-bit word, written into a small
+   code buffer in SRAM and executed by the core (one port for code and data,
+   no cache). Operands: rs1 = a0, rs2 = a1, rd = a2. mcycle is read just
+   before and after the instruction; the cost of the two reads is subtracted. */
+#define SCRATCH_WORDS 16
+static uint32_t scratch[SCRATCH_WORDS];       /* stores are allowed only into these words */
+#define SCRATCH_LO    ((uint32_t)scratch)
+#define SCRATCH_HI    ((uint32_t)(scratch + SCRATCH_WORDS))
+static uint32_t code[8];                      /* the instruction under test runs here */
+static uint32_t base_cycles;
+
+#define X_RD   12u                            /* a2 */
+#define X_RS1  10u                            /* a0 */
+#define X_RS2  11u                            /* a1 */
+#define CSRR_T0  0xB00022F3u                  /* csrrs t0, mcycle, x0 */
+#define CSRR_T1  0xB0002373u                  /* csrrs t1, mcycle, x0 */
+#define RET      0x00008067u                  /* jalr x0, 0(ra) */
+#define NOP      0x00000013u                  /* addi x0, x0, 0 */
+
+enum { F_R, F_I, F_SH, F_LD, F_ST, F_BR, F_LUI, F_AUIPC, F_JAL, F_JALR, F_CSR, F_CSRI, F_SYS, F_NO };
+enum { D_S, D_U, D_H };                       /* result shown as signed, unsigned or hex */
+
+typedef struct { char n[7]; uint8_t fmt, f3, x, disp; } insn_t;
+static const insn_t insns[] = {
+    {"add", F_R, 0, 0x00, D_S}, {"sub", F_R, 0, 0x20, D_S}, {"sll", F_R, 1, 0x00, D_H},
+    {"slt", F_R, 2, 0x00, D_S}, {"sltu", F_R, 3, 0x00, D_U}, {"xor", F_R, 4, 0x00, D_H},
+    {"srl", F_R, 5, 0x00, D_H}, {"sra", F_R, 5, 0x20, D_H}, {"or", F_R, 6, 0x00, D_H},
+    {"and", F_R, 7, 0x00, D_H},
+    {"mul", F_R, 0, 0x01, D_S}, {"mulh", F_R, 1, 0x01, D_S}, {"mulhsu", F_R, 2, 0x01, D_S},
+    {"mulhu", F_R, 3, 0x01, D_U}, {"div", F_R, 4, 0x01, D_S}, {"divu", F_R, 5, 0x01, D_U},
+    {"rem", F_R, 6, 0x01, D_S}, {"remu", F_R, 7, 0x01, D_U},
+    {"addi", F_I, 0, 0, D_S}, {"slti", F_I, 2, 0, D_S}, {"sltiu", F_I, 3, 0, D_U},
+    {"xori", F_I, 4, 0, D_H}, {"ori", F_I, 6, 0, D_H}, {"andi", F_I, 7, 0, D_H},
+    {"slli", F_SH, 1, 0x00, D_H}, {"srli", F_SH, 5, 0x00, D_H}, {"srai", F_SH, 5, 0x20, D_H},
+    {"lb", F_LD, 0, 0, D_S}, {"lh", F_LD, 1, 0, D_S}, {"lw", F_LD, 2, 0, D_H},
+    {"lbu", F_LD, 4, 0, D_U}, {"lhu", F_LD, 5, 0, D_U},
+    {"sb", F_ST, 0, 0, D_H}, {"sh", F_ST, 1, 0, D_H}, {"sw", F_ST, 2, 0, D_H},
+    {"beq", F_BR, 0, 0, 0}, {"bne", F_BR, 1, 0, 0}, {"blt", F_BR, 4, 0, 0},
+    {"bge", F_BR, 5, 0, 0}, {"bltu", F_BR, 6, 0, 0}, {"bgeu", F_BR, 7, 0, 0},
+    {"lui", F_LUI, 0, 0, D_H}, {"auipc", F_AUIPC, 0, 0, D_H},
+    {"jal", F_JAL, 0, 0, D_H}, {"jalr", F_JALR, 0, 0, D_H},
+    {"csrrw", F_CSR, 1, 0, D_H}, {"csrrs", F_CSR, 2, 0, D_H}, {"csrrc", F_CSR, 3, 0, D_H},
+    {"csrr", F_CSR, 2, 1, D_H},               /* pseudo: csrrs rd, csr, x0 */
+    {"csrrwi", F_CSRI, 5, 0, D_H}, {"csrrsi", F_CSRI, 6, 0, D_H}, {"csrrci", F_CSRI, 7, 0, D_H},
+    {"ecall", F_SYS, 0, 0, 0}, {"ebreak", F_SYS, 0, 1, 0}, {"fence", F_SYS, 0, 2, 0},
+    {"mret", F_NO, 0, 0, 0}, {"wfi", F_NO, 0, 0, 0},
+};
+#define N_INSNS ((int)(sizeof insns / sizeof insns[0]))
+
+typedef struct { char n[9]; uint16_t num; } csr_t;
+static const csr_t csrs[] = {
+    {"mscratch", 0x340}, {"mstatus", 0x300}, {"misa", 0x301}, {"mie", 0x304}, {"mtvec", 0x305},
+    {"mepc", 0x341}, {"mcause", 0x342}, {"mip", 0x344}, {"mcycle", 0xB00}, {"minstret", 0xB02},
+    {"cycle", 0xC00}, {"instret", 0xC02}, {"mhartid", 0xF14},
+};
+
+__attribute__((noinline)) static void put_hex(uint32_t v) { uart_puthex(v); }
+__attribute__((noinline)) static void put_dec(uint32_t v) { uart_putdec(v); }
+
+static int is_space(char c) { return c == ' ' || c == '\t' || c == ','; }
+static int is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+/* Word of n letters at p equals the string s */
+static int word_eq(const char *p, int n, const char *s)
+{
+    for (int i = 0; i < n; i++)
+        if (p[i] != s[i])
+            return 0;
+    return s[n] == 0;
+}
+
+/* Number: decimal (optional '-') or 0x hex. Returns 1 if one was read. */
+static int parse_num(const char **pp, uint32_t *v)
+{
+    const char *p = *pp;
+    int neg = 0, digits = 0;
+    uint32_t x = 0;
+    while (is_space(*p))
+        p++;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    }
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+        for (;; p++, digits++) {
+            char c = *p;
+            uint32_t d;
+            if (c >= '0' && c <= '9')      d = (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') d = (uint32_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = (uint32_t)(c - 'A' + 10);
+            else break;
+            x = (x << 4) | d;
+        }
+    } else {
+        for (; *p >= '0' && *p <= '9'; p++, digits++)
+            x = x * 10u + (uint32_t)(*p - '0');
+    }
+    if (!digits)
+        return 0;
+    *v = neg ? (uint32_t)(-(int32_t)x) : x;
+    *pp = p;
+    return 1;
+}
+
+/* Word (letters) at *pp: returns its length and moves *pp past it */
+static int parse_word(const char **pp, const char **w)
+{
+    const char *p = *pp;
+    int n = 0;
+    while (is_space(*p))
+        p++;
+    while (is_alpha(p[n]))
+        n++;
+    *w = p;
+    *pp = p + n;
+    return n;
+}
+
+static int find_insn(const char *w, int n)
+{
+    for (int i = 0; i < N_INSNS; i++)
+        if (word_eq(w, n, insns[i].n))
+            return i;
+    return -1;
+}
+
+static int find_name(const char *s)
+{
+    int n = 0;
+    while (s[n])
+        n++;
+    return find_insn(s, n);
+}
+
+/* Operator symbol between two numbers -> R-type instruction */
+static int parse_sym(const char **pp)
+{
+    static const char syms[][4] = { ">>>", ">>", "<<", "+", "-", "*", "/", "%", "&", "|", "^" };
+    static const char names[][4] = { "sra", "srl", "sll", "add", "sub", "mul", "div", "rem", "and", "or", "xor" };
+    const char *p = *pp;
+    while (is_space(*p))
+        p++;
+    for (int i = 0; i < 11; i++) {
+        const char *s = syms[i];
+        int n = 0;
+        while (s[n] && p[n] == s[n])
+            n++;
+        if (!s[n]) {
+            *pp = p + n;
+            return find_name(names[i]);
+        }
+    }
+    return -1;
+}
+
+/* SW3..SW1 select the operation when only two numbers are typed */
+static int sw_op(void)
+{
+    static const char names[8][4] = { "add", "sub", "and", "or", "xor", "mul", "div", "rem" };
+    return find_name(names[(GPIO_IN >> 1) & 7u]);
+}
+
+static uint32_t enc_r(uint32_t f7, uint32_t f3, uint32_t opc)
+{
+    return (f7 << 25) | (X_RS2 << 20) | (X_RS1 << 15) | (f3 << 12) | (X_RD << 7) | opc;
+}
+
+static uint32_t enc_i(uint32_t imm, uint32_t rs1, uint32_t f3, uint32_t rd, uint32_t opc)
+{
+    return (imm << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | opc;
+}
+
+static uint32_t enc_b(uint32_t imm, uint32_t f3)
+{
+    return (((imm >> 12) & 1u) << 31) | (((imm >> 5) & 0x3Fu) << 25) | (X_RS2 << 20) | (X_RS1 << 15) |
+           (f3 << 12) | (((imm >> 1) & 0xFu) << 8) | (((imm >> 11) & 1u) << 7) | 0x63u;
+}
+
+/* Run code[] with a0, a1; returns a2, sets *cyc to the cycles between the two mcycle reads */
+__attribute__((noinline)) static uint32_t run_code(uint32_t x0, uint32_t x1, uint32_t *cyc)
+{
+    register uint32_t a0 __asm__("a0") = x0;
+    register uint32_t a1 __asm__("a1") = x1;
+    register uint32_t a2 __asm__("a2") = 0;
+    register uint32_t t0 __asm__("t0");
+    register uint32_t t1 __asm__("t1");
+    uint32_t mstatus = csr_read(mstatus);
+    csr_clear(mstatus, MSTATUS_MIE);          /* no interrupt inside the measurement */
+    __asm__ volatile ("fence\n\tjalr ra, 0(%5)"
+                      : "=&r"(t0), "=&r"(t1), "+r"(a2), "+r"(a0), "+r"(a1)
+                      : "r"(code)
+                      : "ra", "memory");
+    if (mstatus & MSTATUS_MIE)
+        csr_set(mstatus, MSTATUS_MIE);
+    *cyc = t1 - t0;
+    return a2;
+}
+
+static char *str_hex8(char *d, uint32_t v)
+{
+    for (int i = 28; i >= 0; i -= 4)
+        *d++ = "0123456789ABCDEF"[(v >> i) & 0xF];
+    *d = 0;
+    return d;
+}
+
+static char *str_val(char *d, uint32_t v, int disp)
+{
+    if (disp == D_H)
+        return str_hex8(str_cpy(d, "0x"), v);
+    if (disp == D_S && (int32_t)v < 0) {
+        *d++ = '-';
+        v = (uint32_t)(-(int32_t)v);
+    }
+    return str_dec(d, v, 1);
+}
+
+static void calc_help(void)
+{
+    uart_puts("type one RV32IM instruction (rs1=a0 rs2=a1 rd=a2), e.g.\n"
+              "  add 5 3 | 5 + 3 | addi 5 -3 | slli 1 4 | lui 0x12345 | beq 7 7 | jal | ecall\n"
+              "  lw <addr> | sw <addr> <val>, store into 0x");
+    put_hex(SCRATCH_LO);
+    uart_puts("..0x");
+    put_hex(SCRATCH_HI - 1);
+    uart_puts(" only\n  csrr mcycle | csrrw mscratch 0x55 | <a> <b>: op from SW3..SW1 | q quit\n");
+}
+
+__attribute__((noinline)) static void calc_line(const char *s)
+{
+    const char *p = s, *w;
+    uint32_t a = 0, b = 0, imm = 0, csr = 0, word, res, cyc;
+    int k, n, fmt;
+    char l0[40], l1[40], *q;
+
+    n = parse_word(&p, &w);
+    if (!n) {
+        if (*w == '?') {
+            calc_help();
+            return;
+        }
+        if (!parse_num(&p, &a))
+            goto bad;
+        k = parse_sym(&p);
+        if (k < 0) {                          /* "<a> <b>": op from the switches */
+            k = sw_op();
+            uart_puts("  op from SW3..SW1: ");
+            uart_puts(insns[k].n);
+            uart_puts("\n");
+        }
+        if (!parse_num(&p, &b))
+            goto bad;
+    } else {
+        k = find_insn(w, n);
+        if (k < 0)
+            goto bad;
+    }
+    fmt = insns[k].fmt;
+    if (fmt == F_NO) {
+        uart_puts("  not run here: it would change where the firmware runs\n");
+        return;
+    }
+
+    /* operands */
+    if (n) {
+        if (fmt == F_R || fmt == F_BR) {
+            if (!parse_num(&p, &a) || !parse_num(&p, &b))
+                goto bad;
+        } else if (fmt == F_I || fmt == F_SH) {
+            if (!parse_num(&p, &a) || !parse_num(&p, &imm))
+                goto bad;
+            if (fmt == F_I ? (int32_t)imm < -2048 || (int32_t)imm > 2047 : imm > 31)
+                goto range;
+        } else if (fmt == F_LD || fmt == F_ST) {
+            if (!parse_num(&p, &a) || (fmt == F_ST && !parse_num(&p, &b)))
+                goto bad;
+            if (fmt == F_ST && (a < SCRATCH_LO || a >= SCRATCH_HI))
+                goto range;
+        } else if (fmt == F_LUI || fmt == F_AUIPC) {
+            if (!parse_num(&p, &imm))
+                goto bad;
+            if (imm > 0xFFFFF)
+                goto range;
+        } else if (fmt == F_CSR || fmt == F_CSRI) {
+            int m = parse_word(&p, &w);
+            if (m) {
+                for (unsigned i = 0; i < sizeof csrs / sizeof csrs[0]; i++)
+                    if (word_eq(w, m, csrs[i].n))
+                        csr = csrs[i].num | 0x1000u;
+                if (!csr)
+                    goto bad;
+                csr &= 0xFFFu;
+            } else if (!parse_num(&p, &csr) || csr > 0xFFF) {
+                goto bad;
+            }
+            if (!insns[k].x && !parse_num(&p, &a))
+                goto bad;
+            /* only mscratch may be written: the firmware needs the others */
+            if ((fmt == F_CSRI && a > 31) || (csr != 0x340u && (a != 0 || insns[k].f3 == 1 || insns[k].f3 == 5)))
+                goto range;
+        }
+    }
+
+    /* encode: code[0] = mcycle read, code[1] = the instruction, then mcycle read + ret */
+    code[0] = CSRR_T0;
+    code[2] = CSRR_T1;
+    code[3] = RET;
+    switch (fmt) {
+    case F_R:     word = enc_r(insns[k].x, insns[k].f3, 0x33u); break;
+    case F_I:     word = enc_i(imm & 0xFFFu, X_RS1, insns[k].f3, X_RD, 0x13u); break;
+    case F_SH:    word = enc_i(imm | ((uint32_t)insns[k].x << 5), X_RS1, insns[k].f3, X_RD, 0x13u); break;
+    case F_LD:    word = enc_i(0, X_RS1, insns[k].f3, X_RD, 0x03u); break;
+    case F_ST:    word = (X_RS2 << 20) | (X_RS1 << 15) | ((uint32_t)insns[k].f3 << 12) | 0x23u; break;
+    case F_LUI:   word = (imm << 12) | (X_RD << 7) | 0x37u; break;
+    case F_AUIPC: word = (imm << 12) | (X_RD << 7) | 0x17u; break;
+    case F_CSR:   word = enc_i(csr, insns[k].x || !a ? 0 : X_RS1, insns[k].f3, X_RD, 0x73u); break;
+    case F_CSRI:  word = enc_i(csr, a, insns[k].f3, X_RD, 0x73u); break;
+    case F_SYS:   word = insns[k].x == 2 ? 0x0FF0000Fu : (insns[k].x ? 0x00100073u : 0x00000073u); break;
+    case F_BR:                                /* taken: jump to code[5..7], a2 = 1 */
+        word = enc_b(16, insns[k].f3);
+        code[4] = RET;
+        code[5] = CSRR_T1;
+        code[6] = enc_i(1, 0, 0, X_RD, 0x13u);
+        code[7] = RET;
+        break;
+    case F_JAL:                               /* jump over code[2]: rd = &code[2] */
+        word = (8u << 20) | (X_RD << 7) | 0x6Fu;   /* jal a2, +8 */
+        code[2] = NOP;
+        code[3] = CSRR_T1;
+        code[4] = RET;
+        break;
+    default:                                  /* jalr a2, 0(a0) with a0 = &code[3] */
+        word = enc_i(0, X_RS1, 0, X_RD, 0x67u);
+        a = (uint32_t)&code[3];
+        code[2] = NOP;
+        code[3] = CSRR_T1;
+        code[4] = RET;
+        break;
+    }
+    code[1] = word;
+
+    last_exc = 0;
+    res = run_code(a, b, &cyc);
+    cyc -= base_cycles;
+
+    /* report: terminal line and LCD "<insn> <machine code>" / "= <result> <n>c" */
+    uart_puts("  ");
+    uart_puts(insns[k].n);
+    uart_puts("  [0x");
+    put_hex(word);
+    uart_puts("]  ");
+    q = str_cpy(l0, insns[k].n);
+    *q++ = ' ';
+    str_hex8(q, word);
+    if (last_exc) {
+        q = str_cpy(l1, "trap mcause ");
+        str_dec(q, last_exc, 1);
+        uart_puts("-> ");
+        uart_puts(l1);
+        uart_puts(last_exc == 11 ? " (ecall)\n" : last_exc == 3 ? " (ebreak)\n" :
+                  last_exc == 5 ? " (load fault: DECERR)\n" : last_exc == 4 ? " (misaligned load)\n" : "\n");
+    } else {
+        if (fmt == F_BR) {
+            str_cpy(l1, res ? "taken" : "not taken");
+        } else if (fmt == F_ST) {
+            q = str_cpy(l1, "mem=");
+            str_hex8(q, REG32(a & ~3u));
+        } else if (fmt == F_SYS) {
+            str_cpy(l1, "done");
+        } else {
+            q = str_cpy(l1, "= ");
+            str_val(q, res, insns[k].disp);
+        }
+        uart_puts("-> ");
+        uart_puts(l1[0] == '=' ? l1 + 2 : l1);
+        if (fmt != F_BR && fmt != F_ST && fmt != F_SYS && insns[k].disp != D_H) {
+            uart_puts(" (0x");
+            put_hex(res);
+            uart_puts(")");
+        }
+        if (fmt == F_JAL || fmt == F_JALR || fmt == F_AUIPC) {
+            uart_puts(", pc = 0x");
+            put_hex((uint32_t)&code[1]);
+        }
+        uart_puts(", ");
+        put_dec(cyc);
+        uart_puts(" cycles\n");
+        q = l1;
+        while (*q)
+            q++;
+        if (q - l1 < 12) {
+            *q++ = ' ';
+            q = str_dec(q, cyc, 1);
+            str_cpy(q, "c");
+        }
+    }
+    lcd_line(0, l0);
+    lcd_line(1, l1);
+    return;
+bad:
+    uart_puts("  ? not understood (type ? for help)\n");
+    return;
+range:
+    uart_puts("  operand not allowed: imm/shamt range, store outside scratch, or CSR write other than mscratch\n");
+}
+
+__attribute__((noinline)) static void calc_mode(void)
+{
+    char line[41];
+    int n = 0;
+    int last_op = sw_op();
+
+    if (loopback_on()) {
+        uart_puts("\ninstruction mode needs SW7 = 0 (loopback would echo our own output)\n");
+        return;
+    }
+    code[0] = CSRR_T0;                        /* cost of the two mcycle reads */
+    code[1] = CSRR_T1;
+    code[2] = RET;
+    run_code(0, 0, &base_cycles);
+
+    lcd_line(0, "RV32IM INSN MODE");
+    lcd_line(1, "type on the PC");
+    uart_puts("\n");
+    calc_help();
+    uart_puts("calc> ");
+    for (;;) {
+        int op = sw_op();
+        if (op != last_op) {                  /* switch feedback, no typing needed */
+            last_op = op;
+            uart_puts("[SW3..SW1 -> ");
+            uart_puts(insns[op].n);
+            uart_puts("]\n");
+            lcd_line(1, insns[op].n);
+        }
+        if (UART_STATUS & UART_ST_RX_EMPTY)
+            continue;
+        char c = (char)UART_RXDATA;
+        if (c == '\r' || c == '\n') {
+            if (!n)
+                continue;                     /* second half of CR LF */
+            uart_puts("\n");
+            line[n] = 0;
+            n = 0;
+            if ((line[0] == 'q' || line[0] == 'Q') && line[1] == 0)
+                break;
+            calc_line(line);
+            uart_puts("calc> ");
+        } else if (c == 0x08 || c == 0x7F) {
+            if (n) {
+                n--;
+                uart_puts("\b \b");
+            }
+        } else if (c >= ' ' && c <= '~' && n < 40) {
+            line[n++] = c;
+            uart_putc(c);
+        }
+    }
+    uart_puts("left instruction mode\n");
+    sw_events = 0;                            /* switch moves while in the mode */
+}
+#pragma GCC pop_options
+
 static void help(void)
 {
-    uart_puts("keys: ? help, ! self-test, @ ticks; other keys echo and show on the LCD\n"
+    uart_puts("keys: ? help, ! self-test, @ ticks, c instruction mode; other keys echo and show on the LCD\n"
               "SW7=1 loopback (UART TX->RX, SPI MOSI->MISO), SW0 up = self-test,\n"
               "SW1..SW6 up prints a message (GPIO edge -> IRQ controller -> MEI)\n");
 }
@@ -539,6 +1008,12 @@ int main(void)
             case '?': help(); break;
             case '!': self_test(); break;
             case '@': uart_puts("ticks="); uart_putdec(ticks); uart_puts("\n"); break;
+            case 'c':
+                calc_mode();
+                ntyped = 0;
+                last_sec = 0xFFFFFFFFu;       /* redraw line 1 */
+                lcd_line(1, summary);
+                break;
             case '\r':
             case '\n':
                 uart_puts("\n");

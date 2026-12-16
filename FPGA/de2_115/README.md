@@ -103,6 +103,41 @@ then shows `RISC-V SoC 0000s` (seconds since reset) and the summary.
   timer tick count.
 - The EEPROM test writes 4 bytes at address 0x0FF0 (last page) on each run.
 
+### Instruction mode (key `c`, needs `SW[7]` = 0)
+
+Type one RV32IM instruction with its operand values. The firmware encodes
+it into a 32-bit machine word, writes it into a code buffer in SRAM and the
+core executes it (one bus port for code and data, no cache). Operands:
+`rs1` = `a0`, `rs2` = `a1`, `rd` = `a2`. The terminal shows the machine
+code, the result and the cycle count (read from `mcycle` around the
+instruction); the LCD shows `<insn> <machine code>` and the result.
+`q` leaves the mode, `?` prints help.
+
+| Typed | Machine code | Result (board simulation) |
+|---|---|---|
+| `12 * 5` or `mul 12 5` | `0x02B50633` | `60`, 7 cycles |
+| `100 / 0` | `0x02B54633` | `-1` (RISC-V: no trap on divide by zero) |
+| `addi 5 -3` | `0xFFD50613` | `2`, 6 cycles |
+| `srai -16 2` | `0x40255613` | `0xFFFFFFFC` |
+| `lui 0x12345` | `0x12345637` | `0x12345000` |
+| `beq 7 7`, `bne 7 7` | `0x00B50863`, `0x00B51863` | `taken`, `not taken`, 5 cycles |
+| `jal` | `0x0080066F` | link = pc + 4 |
+| `csrrw mscratch 0x55`, `csrr mscratch` | `0x34051673`, `0x34002673` | `0x55` |
+| `lw 0x10005008` | `0x00052603` | `GPIO_IN` over AXI4-Lite and APB, 11 cycles |
+| `lw 0x20000000` | | DECERR -> trap, mcause 5 |
+| `sb <scratch> 0x80`, `lb`, `lbu` | | `-128`, `128` (sign / zero extension) |
+| `ecall` | `0x00000073` | trap, mcause 11 |
+| `12 10` | | operation from `SW3..SW1`: 000 add, 001 sub, 010 and, 011 or, 100 xor, 101 mul, 110 div, 111 rem |
+
+All RV32IM instructions are accepted: R-type and M, I-type ALU and shifts,
+`lui auipc`, loads and stores, the six branches, `jal jalr`, the six CSR
+instructions, `ecall ebreak fence`. `mret` and `wfi` are not run (they would
+change where the firmware runs). Stores go only into a 16-word scratch area
+(address printed by `?`), and only `mscratch` may be written; the other CSRs
+can be read with `csrr <csr>`. Compared with the CPI table of the spec
+(0-wait memory), each SRAM access over the AXI bus adds one cycle: +1 for
+most instructions (fetch), +2 for loads and stores (fetch and data).
+
 ## Connecting a PC
 
 Either cable works; the two receive lines are combined, and TX goes to both.

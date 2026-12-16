@@ -126,6 +126,11 @@ module tb_de2_115_top;
     #(BAUD_NS);
   endtask
 
+  task automatic uart_send_line(string s);
+    foreach (s[i]) uart_send(s[i]);
+    uart_send(8'h0D);
+  endtask
+
   // ---------------- checks ----------------
   // Wait until LCD row 2 shows text that starts with want (rows written earlier are skipped)
   task automatic expect_row(string want, int timeout_ms);
@@ -173,6 +178,53 @@ module tb_de2_115_top;
       uart_send("H");
       uart_send("i");
       expect_row("Hi", 20);
+
+      // Instruction mode: the typed instruction is encoded, written to SRAM and run by the core
+      uart_send_line("c");
+      expect_row("type on the PC", 50);
+      uart_send_line("12 * 5");
+      expect_row("= 60", 50);
+      uart_send_line("-7 * 3");
+      expect_row("= -21", 50);
+      uart_send_line("0xF0 ^ 0xFF");
+      expect_row("= 0x0000000F", 50);
+      uart_send_line("100 / 0");                      // RISC-V: no trap, all ones
+      expect_row("= -1", 50);
+      sw[2] = 1'b1;                                   // SW3..SW1 = 010 -> and
+      expect_row("and", 50);
+      uart_send_line("12 10");
+      expect_row("= 0x00000008", 50);
+      sw[2] = 1'b0;
+      expect_row("add", 50);
+      uart_send_line("sw 0x10005008 1");              // outside the scratch area: refused
+      uart_send_line("lw 0x10005008");                // GPIO_IN over AXI4-Lite -> APB
+      expect_row("= 0x00000000", 50);
+      uart_send_line("lw 0x20000000");                // no slave there: DECERR -> load access fault
+      expect_row("trap mcause 5", 50);
+      uart_send_line("addi 5 -3");
+      expect_row("= 2 ", 50);
+      uart_send_line("srai -16 2");
+      expect_row("= 0xFFFFFFFC", 50);
+      uart_send_line("lui 0x12345");
+      expect_row("= 0x12345000", 50);
+      uart_send_line("beq 7 7");
+      expect_row("taken", 50);
+      uart_send_line("bltu 7 -1");
+      expect_row("taken", 50);
+      uart_send_line("bne 7 7");
+      expect_row("not taken", 50);
+      uart_send_line("jal");
+      expect_row("= 0x0000", 50);
+      uart_send_line("csrrw mscratch 0x55");
+      uart_send_line("csrr mscratch");
+      expect_row("= 0x00000055", 50);
+      uart_send_line("csrrw mstatus 0");             // refused: the firmware needs mstatus
+      uart_send_line("ecall");
+      expect_row("trap mcause 11", 50);
+      uart_send_line("fence");
+      expect_row("done", 50);
+      uart_send_line("q");
+      expect_row("PASS 2/2 SW7=LB", 20);
     end
 
     // GPIO edge -> IRQ controller -> machine external interrupt
