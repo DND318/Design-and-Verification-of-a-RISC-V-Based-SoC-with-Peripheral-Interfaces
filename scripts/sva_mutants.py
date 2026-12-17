@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Bug injection: apply one mutant at a time to the RTL, run the block tests, report who detects it.
 
-Usage (from sim/):  python3 ../scripts/sva_mutants.py [--set injected|protocol|all] [--only ID ...]
-TB  = the class testbench (scoreboard, vplan checks, time-out) reports a failure
+Usage (from sim/):  python3 ../scripts/sva_mutants.py [--set injected|protocol|all] [--only ID ...] [--flow tb|uvm]
+--flow tb  (Verilator): TB = the class testbench reports a failure      -> sim/report/sva_mutants.md
+--flow uvm (XSim): only mutants of axi_lite_to_apb.v, UVM = the bridge UVM testbench
+           (scoreboard, monitors, responder, driver time-outs) reports an error -> sim/report/uvm_mutants.md
 SVA = at least one AMBA assertion fires (lines "SVA: [...]")
-The RTL file is restored after every run. Result table: sim/report/sva_mutants.md
+The RTL file is restored after every run.
 """
 import argparse, glob, os, re, subprocess, sys
 
@@ -96,16 +98,50 @@ def run(block):
     return detect(block)
 
 
+UVM_TESTS = ["bridge_smoke_test", "bridge_rand_test", "bridge_stress_test", "bridge_err_test"]
+BRIDGE = "rtl/bus/axi_lite_to_apb.v"
+
+
+def run_uvm(seed="1"):
+    uvm, sva, failed = False, set(), []
+    for t in UVM_TESTS:
+        log = os.path.join(REPORT, "uvm_%s_%s.log" % (t, seed))
+        if os.path.exists(log):
+            os.remove(log)
+        subprocess.run(["make", "uvm", "TOP=bridge", "TEST=" + t, "SEED=" + seed],
+                       cwd=SIM, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        txt = open(log, errors="replace").read() if os.path.exists(log) else ""
+        if "UVM_INFO" not in txt:
+            sys.exit("no UVM run for %s (sim/report/uvm_%s_%s.log): source sim/project_env.bash, "
+                     "check make uvm TOP=bridge TEST=%s" % (t, t, seed, t))
+        sva |= set(m.strip() for m in re.findall(r"SVA: (\[[^\]]+\][^(\n]*)", txt))
+        bad = ("TEST FAILED" in txt or "TEST PASSED" not in txt
+               or re.search(r"UVM_(ERROR|FATAL) *: *[1-9]", txt) is not None)
+        if bad:
+            uvm = True
+            failed.append(t)
+    return uvm, sorted(sva), failed
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", default="all", choices=["injected", "protocol", "all"])
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--flow", default="tb", choices=["tb", "uvm"])
     a = ap.parse_args()
+    tag = "TB" if a.flow == "tb" else "UVM"
     rows = []
+    if a.flow == "uvm":
+        uvm, sva, failed = run_uvm()
+        if uvm or sva:
+            sys.exit("clean RTL already fails (%s): fix the UVM run first" % ", ".join(failed + sva))
+        print("clean RTL: %d UVM tests pass, no assertion failure" % len(UVM_TESTS), flush=True)
     for mid, mset, blk, f, old, new, desc in MUTANTS:
         if a.set != "all" and mset != a.set:
             continue
         if a.only and mid not in a.only:
+            continue
+        if a.flow == "uvm" and f != BRIDGE:
             continue
         path = os.path.join(ROOT, f)
         src = open(path).read()
@@ -114,20 +150,21 @@ def main():
             continue
         try:
             open(path, "w").write(src.replace(old, new))
-            tb, sva, failed = run(blk)
+            tb, sva, failed = run(blk) if a.flow == "tb" else run_uvm()
         finally:
             open(path, "w").write(src)
         rows.append((mid, blk, desc, tb, sva, failed))
-        print("%-8s %-5s TB=%-3s SVA=%-3s %s" % (mid, blk, "yes" if tb else "no", "yes" if sva else "no",
-                                                ", ".join(sva)), flush=True)
+        print("%-8s %-5s %s=%-3s SVA=%-3s %s" % (mid, blk, tag, "yes" if tb else "no", "yes" if sva else "no",
+                                                "; ".join(sva)), flush=True)
     os.makedirs(REPORT, exist_ok=True)
-    with open(os.path.join(REPORT, "sva_mutants.md"), "w") as o:
-        o.write("| ID | Block | Mutation | TB detects | SVA detects | Assertions | Failing tests |\n")
+    out = "sva_mutants.md" if a.flow == "tb" else "uvm_mutants.md"
+    with open(os.path.join(REPORT, out), "w") as o:
+        o.write("| ID | Block | Mutation | %s detects | SVA detects | Assertions | Failing tests |\n" % tag)
         o.write("|---|---|---|---|---|---|---|\n")
         for mid, blk, desc, tb, sva, failed in rows:
             o.write("| %s | %s | %s | %s | %s | %s | %s |\n" % (mid, blk, desc, "yes" if tb else "no",
-                    "yes" if sva else "no", ", ".join(sva) or "-", ", ".join(failed) or "-"))
-    print("table: sim/report/sva_mutants.md")
+                    "yes" if sva else "no", "; ".join(sva) or "-", ", ".join(failed) or "-"))
+    print("table: sim/report/" + out)
 
 
 if __name__ == "__main__":

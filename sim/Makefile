@@ -10,8 +10,8 @@
 #                                                        or .wdb (XSim, open with xsim -gui / Vivado)
 #   make units [SIM=verilator|xsim]                      every block-level directed test in UNIT_TOPS
 #   make soc  [PROG=hello] [SIM=verilator|xsim]          build sw/tests/<PROG>.c and run it on tb_soc_top
-#   make uvm  [TOP=sync_fifo] TEST=fifo_smoke_test [SEED=n] [COV=1]   UVM on XSim
-#   make regress [TOP=sync_fifo] [SEEDS=5] [COV=1]       all UVM tests x seeds
+#   make uvm  [TOP=sync_fifo|bridge] TEST=fifo_smoke_test [SEED=n] [COV=1]   UVM on XSim
+#   make regress [TOP=sync_fifo|bridge] [SEEDS=5] [COV=1] all UVM tests x seeds
 #   make cov [TOPS="uart spi ..."] [CSEEDS="1 2"]        XSim coverage of the class TBs (functional + code):
 #                                                        sim/report/cov/<TOP>/ (xcrg HTML + text)
 #   make riscv-tests [SUITES="rv32ui rv32um rv32mi local"] [WAIT=3] [SEED=n] [TB=cpu_wrapper|cpu_axi]
@@ -32,7 +32,7 @@ SEEDS      ?= 5
 COV        ?= 0
 SUITES     ?= rv32ui rv32um rv32mi local
 WAIT       ?= 3
-UVM_TESTS  ?= fifo_smoke_test fifo_rand_test fifo_full_empty_test
+UVM_TESTS  ?= $(if $(filter bridge,$(TOP)),bridge_smoke_test bridge_rand_test bridge_stress_test bridge_err_test,fifo_smoke_test fifo_rand_test fifo_full_empty_test)
 LINT_TOPS  ?= sync_fifo cpu_wrapper soc_top
 UNIT_TOPS  ?= sync_fifo uart_apb spi_apb i2c_apb timer_apb irqc_apb gpio_apb bus_sys
 PLUSARGS   ?=
@@ -227,6 +227,8 @@ clean:
 	rm -rf $(WORK) $(REPORT) $(WAVE_DIR)
 
 # Bug injection: each mutant of scripts/sva_mutants.py, who detects it (TB / SVA)
-MSET ?= all
+# MFLOW=uvm: bridge mutants on the UVM bridge testbench (XSim)
+MSET  ?= all
+MFLOW ?= tb
 mutants:
-	python3 $(PROJ_ROOT)/scripts/sva_mutants.py --set $(MSET)
+	python3 $(PROJ_ROOT)/scripts/sva_mutants.py --set $(MSET) --flow $(MFLOW)
