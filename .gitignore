@@ -41,3 +41,5 @@ doc/spec/gen/
 __pycache__/
 .vscode/*.log
 *:Zone.Identifier
+FPGA/**/sim/build/
+*.qws
