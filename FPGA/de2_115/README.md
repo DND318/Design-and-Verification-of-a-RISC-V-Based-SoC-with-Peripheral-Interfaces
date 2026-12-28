@@ -88,8 +88,8 @@ then shows `RISC-V SoC 0000s` (seconds since reset) and the summary.
 | Test | How | LCD row 2 |
 |---|---|---|
 | UART | `SW[7]` = 1: 8 bytes sent and read back | `UART  LB PASS` (`TX only` when `SW[7]` = 0) |
-| SPI | `SW[7]` = 1: 8 bytes loopback at 5 MHz; `SW[7]` = 0: SD card CMD0/CMD8 | `SPI   LB PASS`, `SPI   SD PASS` or `SPI   no SD card` |
-| I2C | write and read back 4 bytes at EEPROM address 0x0FF0 | `I2C   EE PASS` |
+| SPI | `SW[7]` = 1: 8 bytes loopback at 5 MHz; `SW[7]` = 0: read the MAX6675 | `SPI   LB PASS`, `SPI   TC 26.25C`, `SPI   TC open` or `SPI   no MAX6675` |
+| I2C | write and read back 4 bytes at address 0x0FF0 of the AT24C32 on the Tiny RTC module | `I2C   EE PASS` (`I2C   no EEPROM` = skipped) |
 | Timer + interrupt | count the 10 Hz timer interrupts during 500 ms | `TIMER PASS 5 irq` |
 | summary | passed / run, failing tests by letter (U S I T) | `PASS 4/4 ALL` or `PASS 2/2 SW7=LB` |
 | GPIO in + IRQ controller | move `SW1`..`SW6` up | `SW3 up, GPIO IRQ` |
@@ -137,6 +137,53 @@ change where the firmware runs). Stores go only into a 16-word scratch area
 can be read with `csrr <csr>`. Compared with the CPI table of the spec
 (0-wait memory), each SRAM access over the AXI bus adds one cycle: +1 for
 most instructions (fetch), +2 for loads and stores (fetch and data).
+
+
+## Extension modules on header JP5 (I2C and SPI)
+
+The I2C and SPI pins of the SoC go to the 40-pin header JP5. The on-board
+24LC32A EEPROM and the SD card slot are no longer used.
+
+| JP5 pin | FPGA pin | Signal | Goes to |
+|---|---|---|---|
+| 3 | AB21 (GPIO[2]) | `HDR_I2C_SCL` | OLED SCL, Tiny RTC SCL (through level shifter) |
+| 4 | Y17 (GPIO[3]) | `HDR_I2C_SDA` | OLED SDA, Tiny RTC SDA (through level shifter) |
+| 5 | AC21 (GPIO[4]) | `HDR_SPI_SCK` | MAX6675 SCK |
+| 6 | Y16 (GPIO[5]) | `HDR_SPI_SO` | MAX6675 SO |
+| 7 | AD21 (GPIO[6]) | `HDR_SPI_CS_N` | MAX6675 CS |
+| 11 | | 5 V | Tiny RTC VCC, level shifter HV |
+| 29 | | 3.3 V | OLED VCC, MAX6675 VCC, level shifter LV, 10k pull-ups |
+| 12, 30 | | GND | all modules |
+
+- OLED NFP1315-61A (SSD1306, 128x64, address 0x3C) and MAX6675 run at 3.3 V
+  and connect directly.
+- The Tiny RTC (DS1307 at 0x68, AT24C32 at 0x50) needs 5 V and has 5 V
+  pull-ups on SDA/SCL, so it connects through a level shifter (a 4-channel
+  BSS138 module, or two 2N7000 with 10k pull-ups to 3.3 V on the FPGA side).
+  Never wire the 5 V pull-ups straight to the FPGA.
+- `KEY[1]` is read on `gpio_i[6]` (it replaces `SW[6]`).
+
+What the firmware does with them:
+
+- Status screen (OLED and LCD row 1) every second: time and date from the
+  DS1307, temperature from the MAX6675 (`TC open` when the thermocouple is
+  not plugged in), self-test summary. Missing modules show `no RTC` / `no TC`.
+- `KEY1` (or key `a` on the terminal) runs a stored list of 14 instructions
+  one by one through instruction mode (`addi`, `add`, `sub`, `mul`, `div`,
+  `rem`, `slli`, `lui`, `beq`, `sw`, `lw`, GPIO read, divide by zero, bus
+  error trap). Each step shows on the OLED and LCD for 1.4 s. `KEY1` again
+  stops it.
+- Key `t` on the terminal sets the clock: type `hhmmss ddmmyy` and Enter.
+- Key `p` on the terminal: type your own list for `KEY1` (up to 10
+  instructions, 17 characters each, same syntax as instruction mode, `S` =
+  scratch address), one per line; an empty line ends it. `p` followed by an
+  empty line goes back to the built-in list. The list is kept in SRAM until
+  reset.
+- At power-up a DS1307 with its clock halted is started at 00:00:00 01/01/26.
+
+The board simulation (`sim/run.sh`) has models of the DS1307, SSD1306 and
+MAX6675 and checks all of the above; it also writes the OLED picture to
+`sim/build/oled_*.pbm`.
 
 ## Connecting a PC
 

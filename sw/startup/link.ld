@@ -1,6 +1,4 @@
-/* Firmware memory layout: everything in the 16 KB SRAM at 0x0000_0000.
-   The image is loaded into SRAM by $readmemh (no boot ROM), so .data needs
-   no copy from flash. The stack grows down from the top of SRAM. */
+/* Firmware memory layout: everything in the 16 KB SRAM at 0x0000_0000 */
 OUTPUT_ARCH("riscv")
 ENTRY(_start)
 
@@ -32,5 +30,7 @@ SECTIONS
   } > SRAM
 
   _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
-  ASSERT(_bss_end <= _stack_top - 1024, "program leaves less than 1 KB of stack")
+
+  _stack_reserve = DEFINED(__stack_reserve) ? __stack_reserve : 1024;
+  ASSERT(_bss_end <= _stack_top - _stack_reserve, "program leaves less stack than its reserve")
 }

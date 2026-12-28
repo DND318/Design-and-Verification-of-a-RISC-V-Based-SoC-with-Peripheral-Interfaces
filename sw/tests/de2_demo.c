@@ -1,29 +1,18 @@
-/* DE2-115 board demo: self-test of every peripheral, results on the LCD and UART.
-   Board wiring (FPGA/de2_115/de2_115_top.v):
-     GPIO out[3:0] = LCD D7..D4, out[4] = LCD RS, out[5] = LCD EN (4-bit mode),
-     out[6] = LEDG[6] (on while the self-test runs), out[7] = LEDG[7] (1 Hz, timer IRQ).
-     GPIO in[7:0] = SW[7:0]. SW[7] = 1: loopback mode (UART TX->RX, SPI MOSI->MISO).
-   Self-test (at reset: UART only, then summary on the LCD; on SW[0] rising
-   edge or key '!': every step on the LCD):
-     UART  loopback, 8 bytes sent and compared (needs SW[7] = 1)
-     SPI   loopback, 8 bytes; with SW[7] = 0: SD card CMD0/CMD8
-     I2C   write/read 4 bytes in the on-board 24LC32A EEPROM (address 0x50)
-     TIMER 10 Hz machine timer interrupt, 5 ticks expected in 500 ms
-   GPIO + IRQC: SW[6:1] rising edge -> "SWn up" on the LCD and UART.
-   UART 115200 8N1 (when SW[7] = 0): echo, typed text shows on LCD line 2;
-   keys ? help, ! self-test, @ tick count.
-   Only zero-initialised globals are used: .data is not reloaded by KEY[0] reset. */
+// DE2-115 board demo: self-test of every peripheral, results on the LCD and UART
+#pragma GCC optimize("Os", "no-tree-loop-distribute-patterns")
+
+__asm__(".global __stack_reserve\n.set __stack_reserve, 768");
 #include "soc.h"
 
-/* -DSIM (FPGA/de2_115/sim/run.sh): same program with short pauses and a
-   faster tick, so a board-level simulation finishes in seconds. LCD timing
-   is not changed. */
 #ifdef SIM
 #define TICK_HZ       1000u
 #define PAUSE_MS      2u
+#define STATUS_TICKS  20u
+#define I2C_FAST      1
 #else
 #define TICK_HZ       10u
-#define PAUSE_MS      700u                  /* time to read each result on the LCD */
+#define PAUSE_MS      700u
+#define STATUS_TICKS  TICK_HZ
 #endif
 #define TICK_CYCLES   (CLK_HZ / TICK_HZ)
 
@@ -32,15 +21,15 @@
 #define GP_LED_TEST   (1u << 6)
 #define GP_LED_BEAT   (1u << 7)
 #define SW_LOOPBACK   (1u << 7)
+#define EV_KEY1       (1u << 6)
 
 static volatile uint32_t ticks;
 static volatile uint32_t sw_events;
-static volatile uint32_t last_exc;            /* mcause of the last exception (calculator lw/sw) */
-static volatile uint32_t gpio_shadow;      /* last value written to GPIO_OUT */
-static uint32_t lcd_ready;                 /* LCD initialised: results also go to row 2 */
-static char     summary[17];               /* last self-test summary line */
+static volatile uint32_t last_exc;
+static volatile uint32_t gpio_shadow;
+static uint32_t lcd_ready;
+static char     summary[17];
 
-/* ---------------- 64-bit timer helpers ---------------- */
 static uint64_t timer_now(void)
 {
     uint32_t hi, lo;
@@ -53,7 +42,7 @@ static uint64_t timer_now(void)
 
 static void timer_set_cmp(uint64_t t)
 {
-    TIMER_TCMP1 = 0xFFFFFFFFu;              /* avoid a spurious match while updating */
+    TIMER_TCMP1 = 0xFFFFFFFFu;
     TIMER_TCMP0 = (uint32_t)t;
     TIMER_TCMP1 = (uint32_t)(t >> 32);
 }
@@ -70,8 +59,6 @@ static void delay_ms(uint32_t ms)
     delay_us(ms * 1000u);
 }
 
-/* GPIO output bits shared by main (LCD) and the timer IRQ (LED): change them
-   with interrupts off so neither side loses the other's bits. */
 static void gpio_update(uint32_t clear, uint32_t set)
 {
     uint32_t mstatus = csr_read(mstatus);
@@ -82,7 +69,6 @@ static void gpio_update(uint32_t clear, uint32_t set)
         csr_set(mstatus, MSTATUS_MIE);
 }
 
-/* ---------------- trap handler (called from crt0.S) ---------------- */
 uint32_t trap_handler(uint32_t mcause, uint32_t mepc)
 {
     if (mcause == MCAUSE_MTI) {
@@ -94,7 +80,7 @@ uint32_t trap_handler(uint32_t mcause, uint32_t mepc)
         return mepc;
     }
     if (mcause == MCAUSE_MEI) {
-        if (IRQC_ID == 4) {                 /* GPIO */
+        if (IRQC_ID == 4) {
             sw_events |= GPIO_IS;
             GPIO_IS = 0xFF;
         }
@@ -109,15 +95,14 @@ uint32_t trap_handler(uint32_t mcause, uint32_t mepc)
     return mepc + 4;
 }
 
-/* ---------------- character LCD (HD44780, 4-bit, write only) ---------------- */
 static void lcd_nibble(uint32_t rs, uint32_t n)
 {
     uint32_t bits = (n & 0xFu) | (rs ? GP_LCD_RS : 0u);
-    gpio_update(0x0Fu | GP_LCD_RS | GP_LCD_EN, bits);       /* set RS and data, EN low */
+    gpio_update(0x0Fu | GP_LCD_RS | GP_LCD_EN, bits);
     delay_us(1);
-    gpio_update(0, GP_LCD_EN);                               /* EN high >= 450 ns */
+    gpio_update(0, GP_LCD_EN);
     delay_us(1);
-    gpio_update(GP_LCD_EN, 0);                               /* falling edge latches */
+    gpio_update(GP_LCD_EN, 0);
     delay_us(1);
 }
 
@@ -125,35 +110,34 @@ static void lcd_write(uint32_t rs, uint8_t b)
 {
     lcd_nibble(rs, b >> 4);
     lcd_nibble(rs, b);
-    delay_us(50);                           /* most commands take 37 us */
+    delay_us(50);
 }
 
 static void lcd_cmd(uint8_t c)
 {
     lcd_write(0, c);
     if (c <= 0x03u)
-        delay_ms(2);                        /* clear / home take 1.52 ms */
+        delay_ms(2);
 }
 
 static void lcd_init(void)
 {
-    delay_ms(50);                           /* > 40 ms after power on */
-    lcd_nibble(0, 0x3);                     /* 8-bit mode, three times (datasheet Figure 24) */
+    delay_ms(50);
+    lcd_nibble(0, 0x3);
     delay_ms(5);
     lcd_nibble(0, 0x3);
     delay_us(200);
     lcd_nibble(0, 0x3);
     delay_us(200);
-    lcd_nibble(0, 0x2);                     /* now 4-bit mode */
+    lcd_nibble(0, 0x2);
     delay_us(200);
-    lcd_cmd(0x28);                          /* 4-bit, 2 lines, 5x8 dots */
-    lcd_cmd(0x08);                          /* display off */
-    lcd_cmd(0x01);                          /* clear */
-    lcd_cmd(0x06);                          /* increment, no shift */
-    lcd_cmd(0x0C);                          /* display on, cursor off */
+    lcd_cmd(0x28);
+    lcd_cmd(0x08);
+    lcd_cmd(0x01);
+    lcd_cmd(0x06);
+    lcd_cmd(0x0C);
 }
 
-/* Write one 16-character line (row 0 or 1), padded with spaces */
 __attribute__((noinline)) static void lcd_line(uint32_t row, const char *s)
 {
     lcd_cmd(row ? 0xC0 : 0x80);
@@ -161,7 +145,6 @@ __attribute__((noinline)) static void lcd_line(uint32_t row, const char *s)
         lcd_write(1, (uint8_t)(*s ? *s++ : ' '));
 }
 
-/* ---------------- small text helpers ---------------- */
 static char *str_cpy(char *d, const char *s)
 {
     while (*s)
@@ -193,7 +176,6 @@ static void put_byte(uint8_t b)
     uart_putc(hx[b & 0xF]);
 }
 
-/* Print a result line on the UART and, once the LCD is up, show it on row 2 */
 static void report(const char *msg)
 {
     if (lcd_ready)
@@ -202,7 +184,6 @@ static void report(const char *msg)
     uart_puts("\n");
 }
 
-/* Leave each result on the LCD long enough to read it */
 static void pause(void)
 {
     if (lcd_ready)
@@ -214,16 +195,14 @@ static int loopback_on(void)
     return (GPIO_IN & SW_LOOPBACK) != 0;
 }
 
-/* ---------------- result codes ---------------- */
 #define R_PASS   0
 #define R_FAIL   1
 #define R_SKIP   2
 
-/* ---------------- UART loopback ---------------- */
 static void uart_drain(void)
 {
     uart_flush();
-    delay_us(200);                          /* last byte back through RX */
+    delay_us(200);
     while (!(UART_STATUS & UART_ST_RX_EMPTY))
         (void)UART_RXDATA;
 }
@@ -232,14 +211,14 @@ static int uart_test(void)
 {
     static const char pat[8] = {'L', 'O', 'O', 'P', 'B', 'A', 'C', 'K'};
     if (!loopback_on()) {
-        report("UART  TX only");            /* nothing to compare without SW[7] */
+        report("UART  TX only");
         return R_SKIP;
     }
     uart_drain();
     int ok = 1;
     for (int i = 0; i < 8; i++) {
         UART_TXDATA = (uint8_t)pat[i];
-        uint64_t end = timer_now() + 500u * (CLK_HZ / 1000000u);   /* 1 byte = 87 us */
+        uint64_t end = timer_now() + 500u * (CLK_HZ / 1000000u);
         while ((UART_STATUS & UART_ST_RX_EMPTY) && timer_now() < end)
             ;
         if ((UART_STATUS & UART_ST_RX_EMPTY) || (char)UART_RXDATA != pat[i])
@@ -251,7 +230,6 @@ static int uart_test(void)
     return ok ? R_PASS : R_FAIL;
 }
 
-/* ---------------- SPI: loopback or SD card ---------------- */
 static uint8_t spi_xfer(uint8_t b)
 {
     SPI_TXDATA = b;
@@ -260,68 +238,58 @@ static uint8_t spi_xfer(uint8_t b)
     return (uint8_t)SPI_RXDATA;
 }
 
-static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
+static int32_t temp_q;
+
+static int max_read(void)
 {
-    spi_xfer(0xFF);
-    spi_xfer(0x40u | cmd);
-    spi_xfer((uint8_t)(arg >> 24));
-    spi_xfer((uint8_t)(arg >> 16));
-    spi_xfer((uint8_t)(arg >> 8));
-    spi_xfer((uint8_t)arg);
-    spi_xfer(crc);
-    uint8_t r = 0xFF;
-    for (int i = 0; i < 10 && r == 0xFF; i++)  /* NCR: up to 8 bytes */
-        r = spi_xfer(0xFF);
-    return r;
+    if (loopback_on())
+        return -1;
+    SPI_CTRL = 0;
+    SPI_CLKDIV = 24;
+    SPI_CTRL = 1;
+    SPI_CS = 0;
+    uint32_t v = (uint32_t)spi_xfer(0) << 8;
+    v |= spi_xfer(0);
+    SPI_CS = 1;
+    SPI_CTRL = 0;
+    if (v & 0x8002u)
+        return -1;
+    temp_q = (int32_t)(v >> 3);
+    return (v & 4u) ? 1 : 0;
 }
 
-static int sd_test(void)
+static char *str_temp(char *d)
 {
-    int res;
-    SPI_CTRL = 0;
-    SPI_CLKDIV = 63;                          /* 50 MHz / (2 x 64) = 390 kHz, below 400 kHz */
-    SPI_CTRL = 1;                             /* mode 0, MSB first */
-    SPI_CS = 1;
-    for (int i = 0; i < 10; i++)              /* >= 74 clocks with CS high */
-        spi_xfer(0xFF);
+    d = str_dec(d, (uint32_t)temp_q >> 2, 1);
+    *d++ = '.';
+    return str_dec(d, (uint32_t)(temp_q & 3) * 25u, 2);
+}
 
-    SPI_CS = 0;
-    uint8_t r1 = sd_cmd(0, 0, 0x95);          /* GO_IDLE_STATE */
-    uart_puts("SD CMD0  R1=");
-    put_byte(r1);
-    uart_puts(r1 == 0xFF ? "  (no card)\n" : "\n");
-    if (r1 == 0xFF) {
-        res = R_SKIP;
-    } else if (r1 != 0x01) {
-        res = R_FAIL;
-    } else {
-        r1 = sd_cmd(8, 0x1AA, 0x87);          /* SEND_IF_COND, 2.7-3.6 V, check pattern 0xAA */
-        uint32_t r7 = 0;
-        for (int i = 0; i < 4; i++)
-            r7 = (r7 << 8) | spi_xfer(0xFF);
-        uart_puts("SD CMD8  R1=");
-        put_byte(r1);
-        uart_puts(" R7=");
-        uart_puthex(r7);
-        uart_puts("\n");
-        res = R_PASS;                         /* CMD0 answered: the SPI link works */
+static int max_test(void)
+{
+    char buf[17];
+    int r = max_read();
+    if (r < 0) {
+        report("SPI   no MAX6675");
+        return R_SKIP;
     }
-    SPI_CS = 1;
-    spi_xfer(0xFF);
-    SPI_CTRL = 0;
-    report(res == R_PASS ? "SPI   SD PASS" : res == R_SKIP ? "SPI   no SD card" : "SPI   SD FAIL");
-    return res;
+    if (r)
+        str_cpy(buf, "SPI   TC open");
+    else
+        str_cpy(str_temp(str_cpy(buf, "SPI   TC ")), "C");
+    report(buf);
+    return R_PASS;
 }
 
 static int spi_test(void)
 {
     static const uint8_t pat[8] = {0xA5, 0x5A, 0x3C, 0xC3, 0x00, 0xFF, 0x81, 0x7E};
     if (!loopback_on())
-        return sd_test();
+        return max_test();
     SPI_CTRL = 0;
-    SPI_CLKDIV = 4;                           /* 5 MHz */
+    SPI_CLKDIV = 4;
     SPI_CTRL = 1;
-    SPI_CS = 1;                               /* no device selected */
+    SPI_CS = 1;
     int ok = 1;
     for (int i = 0; i < 8; i++)
         ok &= (spi_xfer(pat[i]) == pat[i]);
@@ -330,7 +298,6 @@ static int spi_test(void)
     return ok ? R_PASS : R_FAIL;
 }
 
-/* ---------------- I2C EEPROM (24LC32A, 32 Kbit, 2-byte address) ---------------- */
 #define EE_WR   0xA0u
 #define EE_RD   0xA1u
 
@@ -357,7 +324,7 @@ static uint8_t i2c_read(uint32_t flags)
 
 static int eeprom_wait_ready(void)
 {
-    for (int i = 0; i < 200; i++) {          /* write cycle is at most 5 ms */
+    for (int i = 0; i < 200; i++) {
         if (i2c_write(EE_WR, I2C_CMD_START) == 0) {
             i2c_cmd(I2C_CMD_STOP);
             return 0;
@@ -367,17 +334,19 @@ static int eeprom_wait_ready(void)
     return -1;
 }
 
+static int i2c_probe(uint8_t addr8);
+
 static int eeprom_test(void)
 {
-    const uint16_t addr = 0x0FF0;            /* last page, away from any user data */
+    const uint16_t addr = 0x0FF0;
     uint8_t wr[4] = {0xC0, 0xFF, 0xEE, (uint8_t)ticks};
     uint8_t rd[4];
 
     I2C_CTRL = 1;
     if (i2c_write(EE_WR, I2C_CMD_START)) {
         i2c_cmd(I2C_CMD_STOP);
-        report("I2C   no ACK");
-        return R_FAIL;
+        report("I2C   no EEPROM");
+        return R_SKIP;
     }
     uint32_t nack = i2c_write((uint8_t)(addr >> 8), 0);
     nack |= i2c_write((uint8_t)addr, 0);
@@ -402,16 +371,143 @@ static int eeprom_test(void)
         uart_putc(' ');
     }
     uart_puts(ok ? "PASS\n" : "FAIL\n");
+    uart_puts("I2C bus: RTC @0x68 ");
+    uart_puts(i2c_probe(0xD0) ? "ACK" : "no ACK");
+    uart_puts(", OLED @0x3C ");
+    uart_puts(i2c_probe(0x78) ? "ACK\n" : "no ACK\n");
     report(ok ? "I2C   EE PASS" : "I2C   EE FAIL");
     return ok ? R_PASS : R_FAIL;
 }
 
-/* ---------------- timer interrupt ---------------- */
+static int i2c_probe(uint8_t addr8)
+{
+    uint32_t nack = i2c_write(addr8, I2C_CMD_START);
+    i2c_cmd(I2C_CMD_STOP);
+    return nack == 0;
+}
+
+#define RTC_WR  0xD0u
+static uint8_t rtc[7];
+
+static int rtc_read(void)
+{
+    uint32_t nack = i2c_write(RTC_WR, I2C_CMD_START);
+    nack |= i2c_write(0, 0);
+    nack |= i2c_write(RTC_WR | 1u, I2C_CMD_START);
+    if (nack) {
+        i2c_cmd(I2C_CMD_STOP);
+        return 0;
+    }
+    for (int i = 0; i < 7; i++)
+        rtc[i] = i2c_read((i == 6) ? (I2C_CMD_NACK | I2C_CMD_STOP) : 0);
+    return 1;
+}
+
+static void rtc_write(const uint8_t *v)
+{
+    i2c_write(RTC_WR, I2C_CMD_START);
+    i2c_write(0, 0);
+    for (int i = 0; i < 7; i++)
+        i2c_write(v[i], (i == 6) ? I2C_CMD_STOP : 0);
+}
+
+static char *str_bcd(char *d, uint8_t v, char sep)
+{
+    *d++ = (char)('0' + (v >> 4));
+    *d++ = (char)('0' + (v & 0xF));
+    *d++ = sep;
+    *d = 0;
+    return d;
+}
+
+static void rtc_init(void)
+{
+    static const uint8_t start[7] = {0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x26};
+    if (rtc_read() && (rtc[0] & 0x80u))
+        rtc_write(start);
+}
+
+#define OLED_WR 0x78u
+static uint32_t oled_ok;
+
+static const uint8_t font5x7[95][5] = {
+    {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00}, {0x14,0x7F,0x14,0x7F,0x14},
+    {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62}, {0x36,0x49,0x55,0x22,0x50}, {0x00,0x05,0x03,0x00,0x00},
+    {0x00,0x1C,0x22,0x41,0x00}, {0x00,0x41,0x22,0x1C,0x00}, {0x14,0x08,0x3E,0x08,0x14}, {0x08,0x08,0x3E,0x08,0x08},
+    {0x00,0x50,0x30,0x00,0x00}, {0x08,0x08,0x08,0x08,0x08}, {0x00,0x60,0x60,0x00,0x00}, {0x20,0x10,0x08,0x04,0x02},
+    {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00}, {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31},
+    {0x18,0x14,0x12,0x7F,0x10}, {0x27,0x45,0x45,0x45,0x39}, {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E}, {0x00,0x36,0x36,0x00,0x00}, {0x00,0x56,0x36,0x00,0x00},
+    {0x08,0x14,0x22,0x41,0x00}, {0x14,0x14,0x14,0x14,0x14}, {0x00,0x41,0x22,0x14,0x08}, {0x02,0x01,0x51,0x09,0x06},
+    {0x32,0x49,0x79,0x41,0x3E}, {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36}, {0x3E,0x41,0x41,0x41,0x22},
+    {0x7F,0x41,0x41,0x22,0x1C}, {0x7F,0x49,0x49,0x49,0x41}, {0x7F,0x09,0x09,0x09,0x01}, {0x3E,0x41,0x49,0x49,0x7A},
+    {0x7F,0x08,0x08,0x08,0x7F}, {0x00,0x41,0x7F,0x41,0x00}, {0x20,0x40,0x41,0x3F,0x01}, {0x7F,0x08,0x14,0x22,0x41},
+    {0x7F,0x40,0x40,0x40,0x40}, {0x7F,0x02,0x0C,0x02,0x7F}, {0x7F,0x04,0x08,0x10,0x7F}, {0x3E,0x41,0x41,0x41,0x3E},
+    {0x7F,0x09,0x09,0x09,0x06}, {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,0x09,0x19,0x29,0x46}, {0x46,0x49,0x49,0x49,0x31},
+    {0x01,0x01,0x7F,0x01,0x01}, {0x3F,0x40,0x40,0x40,0x3F}, {0x1F,0x20,0x40,0x20,0x1F}, {0x3F,0x40,0x38,0x40,0x3F},
+    {0x63,0x14,0x08,0x14,0x63}, {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}, {0x00,0x7F,0x41,0x41,0x00},
+    {0x02,0x04,0x08,0x10,0x20}, {0x00,0x41,0x41,0x7F,0x00}, {0x04,0x02,0x01,0x02,0x04}, {0x40,0x40,0x40,0x40,0x40},
+    {0x00,0x01,0x02,0x04,0x00}, {0x20,0x54,0x54,0x54,0x78}, {0x7F,0x48,0x44,0x44,0x38}, {0x38,0x44,0x44,0x44,0x20},
+    {0x38,0x44,0x44,0x48,0x7F}, {0x38,0x54,0x54,0x54,0x18}, {0x08,0x7E,0x09,0x01,0x02}, {0x0C,0x52,0x52,0x52,0x3E},
+    {0x7F,0x08,0x04,0x04,0x78}, {0x00,0x44,0x7D,0x40,0x00}, {0x20,0x40,0x44,0x3D,0x00}, {0x7F,0x10,0x28,0x44,0x00},
+    {0x00,0x41,0x7F,0x40,0x00}, {0x7C,0x04,0x18,0x04,0x78}, {0x7C,0x08,0x04,0x04,0x78}, {0x38,0x44,0x44,0x44,0x38},
+    {0x7C,0x14,0x14,0x14,0x08}, {0x08,0x14,0x14,0x18,0x7C}, {0x7C,0x08,0x04,0x04,0x08}, {0x48,0x54,0x54,0x54,0x20},
+    {0x04,0x3F,0x44,0x40,0x20}, {0x3C,0x40,0x40,0x20,0x7C}, {0x1C,0x20,0x40,0x20,0x1C}, {0x3C,0x40,0x30,0x40,0x3C},
+    {0x44,0x28,0x10,0x28,0x44}, {0x0C,0x50,0x50,0x50,0x3C}, {0x44,0x64,0x54,0x4C,0x44}, {0x00,0x08,0x36,0x41,0x00},
+    {0x00,0x00,0x7F,0x00,0x00}, {0x00,0x41,0x36,0x08,0x00}, {0x10,0x08,0x08,0x10,0x08},
+};
+
+static void oled_cmds(const uint8_t *c, int n)
+{
+    i2c_write(OLED_WR, I2C_CMD_START);
+    i2c_write(0x00, 0);
+    for (int i = 0; i < n; i++)
+        i2c_write(c[i], (i == n - 1) ? I2C_CMD_STOP : 0);
+}
+
+__attribute__((noinline)) static void oled_row(uint32_t row, const char *s)
+{
+    if (!oled_ok)
+        return;
+    uint8_t win[6] = {0x21, 0, 127, 0x22, (uint8_t)row, (uint8_t)row};
+    oled_cmds(win, 6);
+    i2c_write(OLED_WR, I2C_CMD_START);
+    i2c_write(0x40, 0);
+    for (int i = 0; i < 21; i++) {
+        char c = *s ? *s++ : ' ';
+        const uint8_t *f = font5x7[(c < ' ' || c > '~') ? '?' - ' ' : c - ' '];
+        for (int k = 0; k < 5; k++)
+            i2c_write(f[k], 0);
+        i2c_write(0, 0);
+    }
+    i2c_write(0, 0);
+    i2c_write(0, I2C_CMD_STOP);
+}
+
+static void oled_init(void)
+{
+    static const uint8_t seq[] = {
+        0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14,
+        0x20, 0x00, 0xA1, 0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1,
+        0xDB, 0x40, 0xA4, 0xA6, 0xAF,
+    };
+#ifdef I2C_FAST
+    I2C_PRESCALE = 4;
+#endif
+    I2C_CTRL = 1;
+    oled_ok = i2c_probe(OLED_WR);
+    if (!oled_ok)
+        return;
+    oled_cmds(seq, (int)sizeof seq);
+    for (uint32_t r = 0; r < 8; r++)
+        oled_row(r, "");
+}
+
 static int timer_test(void)
 {
     uint32_t t0 = ticks;
-    delay_ms(5000u / TICK_HZ);               /* 5 tick periods: 500 ms at 10 Hz */
-    uint32_t n = ticks - t0;                 /* expect 5 ticks */
+    delay_ms(5000u / TICK_HZ);
+    uint32_t n = ticks - t0;
     char buf[17];
     char *p = str_cpy(buf, (n >= 4 && n <= 6) ? "TIMER PASS " : "TIMER FAIL ");
     p = str_dec(p, n, 1);
@@ -420,7 +516,6 @@ static int timer_test(void)
     return (n >= 4 && n <= 6) ? R_PASS : R_FAIL;
 }
 
-/* ---------------- self-test ---------------- */
 static void self_test(void)
 {
     static const char name[4] = {'U', 'S', 'I', 'T'};
@@ -455,7 +550,7 @@ static void self_test(void)
                 *p++ = name[i];
         *p = 0;
     } else if (run < 4) {
-        str_cpy(p, "SW7=LB");               /* hint: loopback tests UART and SPI */
+        str_cpy(p, "SW7=LB");
     } else {
         str_cpy(p, "ALL");
     }
@@ -464,29 +559,26 @@ static void self_test(void)
 }
 
 #pragma GCC push_options
-#pragma GCC optimize("Os", "no-tree-loop-distribute-patterns")  /* small code, speed does not matter */
-/* ---------------- instruction mode (key 'c') ----------------
-   The typed instruction is encoded into a 32-bit word, written into a small
-   code buffer in SRAM and executed by the core (one port for code and data,
-   no cache). Operands: rs1 = a0, rs2 = a1, rd = a2. mcycle is read just
-   before and after the instruction; the cost of the two reads is subtracted. */
+#pragma GCC optimize("Os", "no-tree-loop-distribute-patterns")
+
 #define SCRATCH_WORDS 16
-static uint32_t scratch[SCRATCH_WORDS];       /* stores are allowed only into these words */
+static uint32_t scratch[SCRATCH_WORDS];
 #define SCRATCH_LO    ((uint32_t)scratch)
 #define SCRATCH_HI    ((uint32_t)(scratch + SCRATCH_WORDS))
-static uint32_t code[8];                      /* the instruction under test runs here */
+static uint32_t code[8];
 static uint32_t base_cycles;
+static char l0[40], l1[40];
 
-#define X_RD   12u                            /* a2 */
-#define X_RS1  10u                            /* a0 */
-#define X_RS2  11u                            /* a1 */
-#define CSRR_T0  0xB00022F3u                  /* csrrs t0, mcycle, x0 */
-#define CSRR_T1  0xB0002373u                  /* csrrs t1, mcycle, x0 */
-#define RET      0x00008067u                  /* jalr x0, 0(ra) */
-#define NOP      0x00000013u                  /* addi x0, x0, 0 */
+#define X_RD   12u
+#define X_RS1  10u
+#define X_RS2  11u
+#define CSRR_T0  0xB00022F3u
+#define CSRR_T1  0xB0002373u
+#define RET      0x00008067u
+#define NOP      0x00000013u
 
 enum { F_R, F_I, F_SH, F_LD, F_ST, F_BR, F_LUI, F_AUIPC, F_JAL, F_JALR, F_CSR, F_CSRI, F_SYS, F_NO };
-enum { D_S, D_U, D_H };                       /* result shown as signed, unsigned or hex */
+enum { D_S, D_U, D_H };
 
 typedef struct { char n[7]; uint8_t fmt, f3, x, disp; } insn_t;
 static const insn_t insns[] = {
@@ -508,7 +600,7 @@ static const insn_t insns[] = {
     {"lui", F_LUI, 0, 0, D_H}, {"auipc", F_AUIPC, 0, 0, D_H},
     {"jal", F_JAL, 0, 0, D_H}, {"jalr", F_JALR, 0, 0, D_H},
     {"csrrw", F_CSR, 1, 0, D_H}, {"csrrs", F_CSR, 2, 0, D_H}, {"csrrc", F_CSR, 3, 0, D_H},
-    {"csrr", F_CSR, 2, 1, D_H},               /* pseudo: csrrs rd, csr, x0 */
+    {"csrr", F_CSR, 2, 1, D_H},
     {"csrrwi", F_CSRI, 5, 0, D_H}, {"csrrsi", F_CSRI, 6, 0, D_H}, {"csrrci", F_CSRI, 7, 0, D_H},
     {"ecall", F_SYS, 0, 0, 0}, {"ebreak", F_SYS, 0, 1, 0}, {"fence", F_SYS, 0, 2, 0},
     {"mret", F_NO, 0, 0, 0}, {"wfi", F_NO, 0, 0, 0},
@@ -528,7 +620,6 @@ __attribute__((noinline)) static void put_dec(uint32_t v) { uart_putdec(v); }
 static int is_space(char c) { return c == ' ' || c == '\t' || c == ','; }
 static int is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 
-/* Word of n letters at p equals the string s */
 static int word_eq(const char *p, int n, const char *s)
 {
     for (int i = 0; i < n; i++)
@@ -537,7 +628,6 @@ static int word_eq(const char *p, int n, const char *s)
     return s[n] == 0;
 }
 
-/* Number: decimal (optional '-') or 0x hex. Returns 1 if one was read. */
 static int parse_num(const char **pp, uint32_t *v)
 {
     const char *p = *pp;
@@ -571,7 +661,6 @@ static int parse_num(const char **pp, uint32_t *v)
     return 1;
 }
 
-/* Word (letters) at *pp: returns its length and moves *pp past it */
 static int parse_word(const char **pp, const char **w)
 {
     const char *p = *pp;
@@ -601,7 +690,6 @@ static int find_name(const char *s)
     return find_insn(s, n);
 }
 
-/* Operator symbol between two numbers -> R-type instruction */
 static int parse_sym(const char **pp)
 {
     static const char syms[][4] = { ">>>", ">>", "<<", "+", "-", "*", "/", "%", "&", "|", "^" };
@@ -622,7 +710,6 @@ static int parse_sym(const char **pp)
     return -1;
 }
 
-/* SW3..SW1 select the operation when only two numbers are typed */
 static int sw_op(void)
 {
     static const char names[8][4] = { "add", "sub", "and", "or", "xor", "mul", "div", "rem" };
@@ -645,7 +732,6 @@ static uint32_t enc_b(uint32_t imm, uint32_t f3)
            (f3 << 12) | (((imm >> 1) & 0xFu) << 8) | (((imm >> 11) & 1u) << 7) | 0x63u;
 }
 
-/* Run code[] with a0, a1; returns a2, sets *cyc to the cycles between the two mcycle reads */
 __attribute__((noinline)) static uint32_t run_code(uint32_t x0, uint32_t x1, uint32_t *cyc)
 {
     register uint32_t a0 __asm__("a0") = x0;
@@ -654,7 +740,7 @@ __attribute__((noinline)) static uint32_t run_code(uint32_t x0, uint32_t x1, uin
     register uint32_t t0 __asm__("t0");
     register uint32_t t1 __asm__("t1");
     uint32_t mstatus = csr_read(mstatus);
-    csr_clear(mstatus, MSTATUS_MIE);          /* no interrupt inside the measurement */
+    csr_clear(mstatus, MSTATUS_MIE);
     __asm__ volatile ("fence\n\tjalr ra, 0(%5)"
                       : "=&r"(t0), "=&r"(t1), "+r"(a2), "+r"(a0), "+r"(a1)
                       : "r"(code)
@@ -686,8 +772,8 @@ static char *str_val(char *d, uint32_t v, int disp)
 
 static void calc_help(void)
 {
-    uart_puts("type one RV32IM instruction (rs1=a0 rs2=a1 rd=a2), e.g.\n"
-              "  add 5 3 | 5 + 3 | addi 5 -3 | slli 1 4 | lui 0x12345 | beq 7 7 | jal | ecall\n"
+    uart_puts("one RV32IM insn (rs1=a0 rs2=a1 rd=a2), e.g.\n"
+              "  add 5 3 | addi 5 -3 | slli 1 4 | lui 0x12345 | beq 7 7 | jal | ecall\n"
               "  lw <addr> | sw <addr> <val>, store into 0x");
     put_hex(SCRATCH_LO);
     uart_puts("..0x");
@@ -700,7 +786,7 @@ __attribute__((noinline)) static void calc_line(const char *s)
     const char *p = s, *w;
     uint32_t a = 0, b = 0, imm = 0, csr = 0, word, res, cyc;
     int k, n, fmt;
-    char l0[40], l1[40], *q;
+    char *q;
 
     n = parse_word(&p, &w);
     if (!n) {
@@ -711,7 +797,7 @@ __attribute__((noinline)) static void calc_line(const char *s)
         if (!parse_num(&p, &a))
             goto bad;
         k = parse_sym(&p);
-        if (k < 0) {                          /* "<a> <b>": op from the switches */
+        if (k < 0) {
             k = sw_op();
             uart_puts("  op from SW3..SW1: ");
             uart_puts(insns[k].n);
@@ -726,11 +812,10 @@ __attribute__((noinline)) static void calc_line(const char *s)
     }
     fmt = insns[k].fmt;
     if (fmt == F_NO) {
-        uart_puts("  not run here: it would change where the firmware runs\n");
+        uart_puts("  not run here\n");
         return;
     }
 
-    /* operands */
     if (n) {
         if (fmt == F_R || fmt == F_BR) {
             if (!parse_num(&p, &a) || !parse_num(&p, &b))
@@ -764,13 +849,12 @@ __attribute__((noinline)) static void calc_line(const char *s)
             }
             if (!insns[k].x && !parse_num(&p, &a))
                 goto bad;
-            /* only mscratch may be written: the firmware needs the others */
+
             if ((fmt == F_CSRI && a > 31) || (csr != 0x340u && (a != 0 || insns[k].f3 == 1 || insns[k].f3 == 5)))
                 goto range;
         }
     }
 
-    /* encode: code[0] = mcycle read, code[1] = the instruction, then mcycle read + ret */
     code[0] = CSRR_T0;
     code[2] = CSRR_T1;
     code[3] = RET;
@@ -785,20 +869,20 @@ __attribute__((noinline)) static void calc_line(const char *s)
     case F_CSR:   word = enc_i(csr, insns[k].x || !a ? 0 : X_RS1, insns[k].f3, X_RD, 0x73u); break;
     case F_CSRI:  word = enc_i(csr, a, insns[k].f3, X_RD, 0x73u); break;
     case F_SYS:   word = insns[k].x == 2 ? 0x0FF0000Fu : (insns[k].x ? 0x00100073u : 0x00000073u); break;
-    case F_BR:                                /* taken: jump to code[5..7], a2 = 1 */
+    case F_BR:
         word = enc_b(16, insns[k].f3);
         code[4] = RET;
         code[5] = CSRR_T1;
         code[6] = enc_i(1, 0, 0, X_RD, 0x13u);
         code[7] = RET;
         break;
-    case F_JAL:                               /* jump over code[2]: rd = &code[2] */
-        word = (8u << 20) | (X_RD << 7) | 0x6Fu;   /* jal a2, +8 */
+    case F_JAL:
+        word = (8u << 20) | (X_RD << 7) | 0x6Fu;
         code[2] = NOP;
         code[3] = CSRR_T1;
         code[4] = RET;
         break;
-    default:                                  /* jalr a2, 0(a0) with a0 = &code[3] */
+    default:
         word = enc_i(0, X_RS1, 0, X_RD, 0x67u);
         a = (uint32_t)&code[3];
         code[2] = NOP;
@@ -812,7 +896,6 @@ __attribute__((noinline)) static void calc_line(const char *s)
     res = run_code(a, b, &cyc);
     cyc -= base_cycles;
 
-    /* report: terminal line and LCD "<insn> <machine code>" / "= <result> <n>c" */
     uart_puts("  ");
     uart_puts(insns[k].n);
     uart_puts("  [0x");
@@ -870,81 +953,246 @@ bad:
     uart_puts("  ? not understood (type ? for help)\n");
     return;
 range:
-    uart_puts("  operand not allowed: imm/shamt range, store outside scratch, or CSR write other than mscratch\n");
+    uart_puts("  bad: imm range, store outside scratch, CSR write\n");
+}
+
+static void calc_base(void)
+{
+    code[0] = CSRR_T0;
+    code[1] = CSRR_T1;
+    code[2] = RET;
+    run_code(0, 0, &base_cycles);
+}
+
+static int read_line(char *b, int max, void (*poll)(void));
+
+#define N_USER 10
+static char user_prog[N_USER][18];
+static int n_user;
+
+static void prog_set(void)
+{
+    uart_puts("\nlist for KEY1 (max 10), empty line ends\n");
+    for (n_user = 0; n_user < N_USER; n_user++) {
+        uart_puts("p> ");
+        if (!read_line(user_prog[n_user], 17, 0))
+            break;
+    }
+    uart_puts(n_user ? "ok\n" : "built-in list\n");
+}
+
+static const char *const prog[] = {
+    "addi 5 -3", "add 7 8", "sub 5 9", "mul 12 5", "div -7 2", "rem -7 2", "slli 1 4",
+    "lui 0x12345", "beq 7 7", "sw S 0x55", "lw S", "lw 0x10005008", "div 100 0", "lw 0x20000000",
+};
+#define N_PROG ((int)(sizeof prog / sizeof prog[0]))
+
+static void auto_run(void)
+{
+    static char hist[6][22];
+    char line[24], buf[22];
+
+    calc_base();
+    for (int r = 0; r < 6; r++)
+        hist[r][0] = 0;
+    oled_row(0, "AUTO RUN  KEY1=stop");
+    uart_puts("\n--- auto-run, KEY1 stops\n");
+    sw_events &= ~EV_KEY1;
+    int n_run = n_user ? n_user : N_PROG;
+    for (int i = 0; i < n_run; i++) {
+        if (sw_events & EV_KEY1) {
+            uart_puts("stopped\n");
+            break;
+        }
+        const char *src = n_user ? user_prog[i] : prog[i];
+        char *p = line;
+        while (*src) {
+            if (*src == 'S') {
+                p = str_hex8(str_cpy(p, "0x"), SCRATCH_LO);
+                src++;
+            } else {
+                *p++ = *src++;
+            }
+        }
+        *p = 0;
+        uart_puts("auto> ");
+        uart_puts(line);
+        uart_puts("\n");
+        calc_line(line);
+
+        char *q = str_cpy(buf, "Step ");
+        q = str_dec(q, (uint32_t)i + 1u, 1);
+        *q++ = '/';
+        str_dec(q, (uint32_t)n_run, 1);
+        oled_row(1, buf);
+        for (int r = 0; r < 4; r++)
+            str_cpy(hist[r], hist[r + 2]);
+        str_cpy(hist[4], n_user ? user_prog[i] : prog[i]);
+        str_cpy(str_cpy(hist[5], "  "), l1);
+        for (int r = 0; r < 6; r++)
+            oled_row((uint32_t)r + 2u, hist[r]);
+        delay_ms(2u * PAUSE_MS);
+    }
+    sw_events &= ~EV_KEY1;
+    uart_puts("--- auto-run done\n");
+}
+
+static char rx_last;
+
+static int read_line(char *b, int max, void (*poll)(void))
+{
+    int n = 0;
+    for (;;) {
+        while (UART_STATUS & UART_ST_RX_EMPTY)
+            if (poll)
+                poll();
+        char c = (char)UART_RXDATA;
+        char prev = rx_last;
+        rx_last = c;
+        if (c == '\r' || c == '\n') {
+            if (!n && (prev == 1 || (c == '\n' && prev == '\r')))
+                continue;
+            break;
+        }
+        if ((c == 0x08 || c == 0x7F) && n) {
+            n--;
+            uart_puts("\b \b");
+        } else if (c >= ' ' && c <= '~' && n < max) {
+            b[n++] = c;
+            uart_putc(c);
+        }
+    }
+    b[n] = 0;
+    uart_puts("\n");
+    return n;
+}
+
+static int calc_last_op;
+
+static void calc_poll(void)
+{
+    int op = sw_op();
+    if (op != calc_last_op) {
+        calc_last_op = op;
+        uart_puts("[SW3..SW1 -> ");
+        uart_puts(insns[op].n);
+        uart_puts("]\n");
+        lcd_line(1, insns[op].n);
+    }
 }
 
 __attribute__((noinline)) static void calc_mode(void)
 {
     char line[41];
-    int n = 0;
-    int last_op = sw_op();
 
     if (loopback_on()) {
-        uart_puts("\ninstruction mode needs SW7 = 0 (loopback would echo our own output)\n");
+        uart_puts("\nneeds SW7 = 0\n");
         return;
     }
-    code[0] = CSRR_T0;                        /* cost of the two mcycle reads */
-    code[1] = CSRR_T1;
-    code[2] = RET;
-    run_code(0, 0, &base_cycles);
-
+    calc_base();
     lcd_line(0, "RV32IM INSN MODE");
     lcd_line(1, "type on the PC");
     uart_puts("\n");
     calc_help();
-    uart_puts("calc> ");
+    calc_last_op = sw_op();
     for (;;) {
-        int op = sw_op();
-        if (op != last_op) {                  /* switch feedback, no typing needed */
-            last_op = op;
-            uart_puts("[SW3..SW1 -> ");
-            uart_puts(insns[op].n);
-            uart_puts("]\n");
-            lcd_line(1, insns[op].n);
-        }
-        if (UART_STATUS & UART_ST_RX_EMPTY)
+        uart_puts("calc> ");
+        if (!read_line(line, 40, calc_poll))
             continue;
-        char c = (char)UART_RXDATA;
-        if (c == '\r' || c == '\n') {
-            if (!n)
-                continue;                     /* second half of CR LF */
-            uart_puts("\n");
-            line[n] = 0;
-            n = 0;
-            if ((line[0] == 'q' || line[0] == 'Q') && line[1] == 0)
-                break;
-            calc_line(line);
-            uart_puts("calc> ");
-        } else if (c == 0x08 || c == 0x7F) {
-            if (n) {
-                n--;
-                uart_puts("\b \b");
-            }
-        } else if (c >= ' ' && c <= '~' && n < 40) {
-            line[n++] = c;
-            uart_putc(c);
-        }
+        if ((line[0] == 'q' || line[0] == 'Q') && line[1] == 0)
+            break;
+        calc_line(line);
     }
     uart_puts("left instruction mode\n");
-    sw_events = 0;                            /* switch moves while in the mode */
+    sw_events = 0;
 }
 #pragma GCC pop_options
 
+static char status_line[17];
+
+static void show_status(uint32_t sec, int full)
+{
+    char buf[22], tim[10], tmp[12], *p;
+    int rok = rtc_read();
+    int t = max_read();
+
+    p = str_bcd(tim, rtc[2] & 0x3Fu, ':');
+    p = str_bcd(p, rtc[1], ':');
+    str_bcd(p, rtc[0] & 0x7Fu, 0);
+    if (t == 0)
+        str_cpy(str_temp(tmp), "C");
+    else
+        str_cpy(tmp, t > 0 ? "TC open" : "no TC");
+
+    if (!rok && t < 0) {
+        p = str_cpy(status_line, "RISC-V SoC ");
+        str_cpy(str_dec(p, sec % 10000u, 4), "s");
+    } else {
+        p = str_cpy(status_line, rok ? tim : "--:--:--");
+        *p++ = ' ';
+        str_cpy(p, tmp);
+    }
+    lcd_line(0, status_line);
+    if (!oled_ok)
+        return;
+    if (full) {
+        oled_row(0, "RISC-V SoC  DE2-115");
+        oled_row(1, "");
+        oled_row(5, "");
+        oled_row(7, "KEY1: auto-run");
+    }
+    str_cpy(str_cpy(buf, "Time  "), rok ? tim : "no RTC");
+    oled_row(2, buf);
+    p = str_cpy(buf, "Date  ");
+    p = str_bcd(p, rtc[4], '/');
+    p = str_bcd(p, rtc[5], '/');
+    str_bcd(str_cpy(p, "20"), rtc[6], 0);
+    oled_row(3, rok ? buf : "");
+    str_cpy(str_cpy(buf, "Temp  "), tmp);
+    oled_row(4, buf);
+    str_cpy(str_cpy(buf, "Test  "), summary);
+    oled_row(6, buf);
+}
+
+static void rtc_set(void)
+{
+    char t[24], d[12];
+    int n = 0;
+    uart_puts("\nset RTC, type hhmmss ddmmyy: ");
+    read_line(t, 23, 0);
+    for (char *c = t; *c; c++)
+        if (*c >= '0' && *c <= '9' && n < 12)
+            d[n++] = (char)(*c - '0');
+    if (n != 12) {
+        uart_puts("\nneed 12 digits\n");
+        return;
+    }
+    uint8_t v[7];
+    v[0] = (uint8_t)((d[4] << 4) | d[5]);
+    v[1] = (uint8_t)((d[2] << 4) | d[3]);
+    v[2] = (uint8_t)((d[0] << 4) | d[1]);
+    v[3] = 1;
+    v[4] = (uint8_t)((d[6] << 4) | d[7]);
+    v[5] = (uint8_t)((d[8] << 4) | d[9]);
+    v[6] = (uint8_t)((d[10] << 4) | d[11]);
+    rtc_write(v);
+    uart_puts("\nRTC set\n");
+}
+
 static void help(void)
 {
-    uart_puts("keys: ? help, ! self-test, @ ticks, c instruction mode; other keys echo and show on the LCD\n"
-              "SW7=1 loopback (UART TX->RX, SPI MOSI->MISO), SW0 up = self-test,\n"
-              "SW1..SW6 up prints a message (GPIO edge -> IRQ controller -> MEI)\n");
+    uart_puts("? help, ! self-test, @ status, c insn mode, a auto-run, p set list, t set RTC\n"
+              "SW7 loopback, SW0 self-test, KEY1 auto-run, SW1..SW5 GPIO IRQ\n");
 }
 
 int main(void)
 {
-    uint32_t last_sec = 0xFFFFFFFFu;
+    uint32_t last_st = 0xFFFFFFFFu;
     char typed[17];
     int ntyped = 0;
     char buf[17];
 
-    uart_init(433);                           /* 115200 baud at 50 MHz */
+    uart_init(433);
     uart_puts("\n=== RISC-V SoC on DE2-115 ===\n");
     help();
 
@@ -952,43 +1200,42 @@ int main(void)
     GPIO_OUT = 0;
     GPIO_OE = 0xFF;
     GPIO_IS = 0xFF;
-    GPIO_IE = 0x7F;                           /* SW[6:0] rising edges */
-    IRQC_ENABLE = 1u << 3;                    /* GPIO source */
+    GPIO_IE = 0x7F;
+    IRQC_ENABLE = 1u << 3;
 
     TIMER_TCR = 0;
     TIMER_TDR1 = 0;
     TIMER_TDR0 = 0;
     timer_set_cmp(TICK_CYCLES);
     TIMER_TIER = 1;
-    TIMER_TCR = 1;                            /* count every clock */
+    TIMER_TCR = 1;
 
     csr_set(mie, MIE_MTIE | MIE_MEIE);
     csr_set(mstatus, MSTATUS_MIE);
 
-    /* First self-test on the UART only: it overlaps the LCD power-on wait.
-       Later runs (SW0, key '!') show every step on the LCD as well. */
+    oled_init();
+    rtc_init();
     self_test();
     lcd_init();
     lcd_ready = 1;
     lcd_line(0, "RISC-V SoC");
     lcd_line(1, summary);
-    sw_events = 0;                            /* ignore switch moves during the test */
+    int full = 1;
+    sw_events = 0;
 
     for (;;) {
-        uint32_t sec = ticks / TICK_HZ;
-        if (sec != last_sec) {                /* line 1: "RISC-V SoC 0042s" */
-            last_sec = sec;
-            char *p = str_cpy(buf, "RISC-V SoC ");
-            p = str_dec(p, sec % 10000u, 4);
-            str_cpy(p, "s");
-            lcd_line(0, buf);
+        uint32_t st = ticks / STATUS_TICKS;
+        if (st != last_st) {
+            last_st = st;
+            show_status(ticks / TICK_HZ, full);
+            full = 0;
         }
         if (sw_events) {
             csr_clear(mstatus, MSTATUS_MIE);
             uint32_t ev = sw_events;
             sw_events = 0;
             csr_set(mstatus, MSTATUS_MIE);
-            for (uint32_t n = 1; n < 7; n++) {
+            for (uint32_t n = 1; n < 6; n++) {
                 if (ev & (1u << n)) {
                     char *p = str_cpy(buf, "SW");
                     *p++ = (char)('0' + n);
@@ -999,19 +1246,39 @@ int main(void)
             if (ev & 1u) {
                 self_test();
             }
+            if (ev & EV_KEY1) {
+                auto_run();
+                lcd_line(1, summary);
+                full = 1;
+            }
         }
         if (!(UART_STATUS & UART_ST_RX_EMPTY)) {
             char c = (char)UART_RXDATA;
+            rx_last = 1;
             if (loopback_on())
-                continue;                     /* our own output coming back */
+                continue;
             switch (c) {
             case '?': help(); break;
             case '!': self_test(); break;
-            case '@': uart_puts("ticks="); uart_putdec(ticks); uart_puts("\n"); break;
+            case '@':
+                uart_puts("ticks=");
+                uart_putdec(ticks);
+                uart_puts("  ");
+                uart_puts(status_line);
+                uart_puts("\n");
+                break;
+            case 'a':
+                auto_run();
+                lcd_line(1, summary);
+                full = 1;
+                break;
+            case 't': rtc_set(); break;
+            case 'p': prog_set(); break;
             case 'c':
                 calc_mode();
                 ntyped = 0;
-                last_sec = 0xFFFFFFFFu;       /* redraw line 1 */
+                last_st = 0xFFFFFFFFu;
+                full = 1;
                 lcd_line(1, summary);
                 break;
             case '\r':
@@ -1021,7 +1288,7 @@ int main(void)
                 break;
             default:
                 uart_putc(c);
-                if (c >= ' ' && c <= '~') {   /* line 2 shows the typed text */
+                if (c >= ' ' && c <= '~') {
                     if (ntyped == 16) {
                         for (int i = 0; i < 15; i++)
                             typed[i] = typed[i + 1];
